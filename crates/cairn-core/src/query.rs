@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! borrow checker "exact phrase" -excluded
-//! kind:fix  status:inbox  is:done  tag:rust  #rust  repo:my-project
+//! kind:fix  status:inbox  is:done  is:due  tag:rust  #rust  repo:my-project
 //! from:claude  from:docs.rs  p:2  before:2026-11-01  after:2026-10-01
 //! ```
 //! Unknown `key:value` words are searched as text.
@@ -36,6 +36,8 @@ pub struct Query {
     pub min_priority: Option<u8>,
     pub before: Option<NaiveDate>,
     pub after: Option<NaiveDate>,
+    /// Only notes due for review on this day (`is:due`).
+    pub due: Option<NaiveDate>,
 }
 
 struct Token {
@@ -132,6 +134,7 @@ impl Query {
     fn apply_filter(&mut self, key: &str, value: &str) -> Result<bool> {
         match key {
             "kind" | "k" => self.kind = Some(value.parse()?),
+            "is" if value.eq_ignore_ascii_case("due") => self.due = Some(crate::review::today()),
             "status" | "is" | "s" => self.status = Some(value.parse()?),
             "tag" | "t" => self.tags.push(crate::links::normalize_tag(value)),
             "repo" => self.repo = Some(value.to_string()),

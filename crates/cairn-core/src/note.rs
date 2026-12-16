@@ -84,6 +84,7 @@ string_enum! {
         Web => "web",
         Claude => "claude",
         Phone => "phone",
+        Import => "import",
     }
 }
 
@@ -123,8 +124,15 @@ pub struct Frontmatter {
     pub created: DateTime<Utc>,
     #[serde(default = "now")]
     pub updated: DateTime<Utc>,
+    /// When the note should come back for review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resurface: Option<NaiveDate>,
+    /// How many times it has been snoozed in review (sets the next interval).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reviews: u8,
+    /// Where an imported note came from, e.g. `keep:Some note.json`; prevents double imports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<String>,
     /// Fields written by other tools (e.g. Obsidian `aliases`), kept as-is.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml_ng::Value>,
@@ -144,6 +152,8 @@ impl Frontmatter {
             created: now,
             updated: now,
             resurface: None,
+            reviews: 0,
+            imported: None,
             extra: BTreeMap::new(),
         }
     }
@@ -165,6 +175,15 @@ pub struct NewNote {
     pub priority: u8,
     pub tags: Vec<String>,
     pub source: Source,
+    /// Defaults to now.
+    pub created: Option<DateTime<Utc>>,
+    /// Defaults to a few days out for inbox notes (see `review`); none for imports.
+    pub resurface: Option<NaiveDate>,
+    pub imported: Option<String>,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 pub const MAX_PRIORITY: u8 = 3;
@@ -193,7 +212,24 @@ impl Note {
         meta.priority = new.priority.min(MAX_PRIORITY);
         meta.tags = normalize_tags(&new.tags);
         meta.source = new.source;
+        if let Some(created) = new.created {
+            meta.created = created.trunc_subsecs(0);
+            meta.updated = meta.created;
+        }
+        meta.resurface = new.resurface.or_else(|| {
+            (new.imported.is_none() && new.status == Status::Inbox)
+                .then(crate::review::first_resurface)
+        });
+        meta.imported = new.imported;
         Note { meta, body }
+    }
+
+    /// Change status; finished notes stop coming back for review.
+    pub fn set_status(&mut self, status: Status) {
+        self.meta.status = status;
+        if matches!(status, Status::Done | Status::Archived) {
+            self.meta.resurface = None;
+        }
     }
 
     /// Parse a file's text. A file without frontmatter parses fine but has an empty

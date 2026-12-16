@@ -3,6 +3,7 @@
 //! ```text
 //! vault/
 //!   notes/*.md        one file per note (flat; subfolders are read too)
+//!   assets/           images and attachments
 //!   .cairn/index.db      derived search index, safe to delete
 //!   .cairn/trash/        removed notes
 //! ```
@@ -31,7 +32,7 @@ impl Vault {
     /// Open (and create if needed) a vault at `root`.
     pub fn open(root: impl Into<PathBuf>) -> Result<Vault> {
         let vault = Vault { root: root.into() };
-        for dir in [vault.notes_dir(), vault.meta_dir()] {
+        for dir in [vault.notes_dir(), vault.assets_dir(), vault.meta_dir()] {
             fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         }
         Ok(vault)
@@ -53,6 +54,11 @@ impl Vault {
 
     pub fn notes_dir(&self) -> PathBuf {
         self.root.join("notes")
+    }
+
+    /// Images and attachments referenced from notes.
+    pub fn assets_dir(&self) -> PathBuf {
+        self.root.join("assets")
     }
 
     pub fn meta_dir(&self) -> PathBuf {

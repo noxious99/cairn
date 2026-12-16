@@ -4,11 +4,13 @@
 
 pub mod context;
 pub mod error;
+pub mod import;
 pub mod index;
 pub mod links;
 pub mod note;
 pub mod query;
 pub mod rank;
+pub mod review;
 pub mod vault;
 
 use std::collections::HashSet;
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, SubsecRound, Utc};
 
 pub use error::{Error, Result};
-pub use index::{Hit, Order, Stats};
+pub use index::{Graph, Hit, Link, NoteRef, Order, Stats, TagCount};
 pub use note::{Kind, NewNote, Note, Source, SourceType, Status};
 pub use query::Query;
 
@@ -230,6 +232,84 @@ impl Notebook {
     pub fn search(&self, query: &Query, order: Order, limit: usize) -> Result<Vec<Hit>> {
         self.index.search(query, order, limit)
     }
+
+    /// Notes due for review today, most important first.
+    pub fn due(&self, limit: usize) -> Result<Vec<Hit>> {
+        let q = Query {
+            due: Some(review::today()),
+            ..Query::default()
+        };
+        self.index.search(&q, Order::Score, limit)
+    }
+
+    /// Push a note's next review out (by `days`, or by the schedule).
+    pub fn snooze(&mut self, id: &str, days: Option<i64>) -> Result<Note> {
+        self.update(id, |n| review::snooze(n, days))
+    }
+
+    pub fn graph(&self) -> Result<Graph> {
+        self.index.graph()
+    }
+
+    pub fn backlinks(&self, id: &str) -> Result<Vec<NoteRef>> {
+        self.index.backlinks(id)
+    }
+
+    /// The note's [[links]], resolved to note ids where those notes exist.
+    pub fn links(&self, note: &Note) -> Result<Vec<Link>> {
+        self.index.resolve_links(&note.links())
+    }
+
+    pub fn tags(&self) -> Result<Vec<TagCount>> {
+        self.index.tags()
+    }
+
+    /// Split candidates into ones not imported yet and a count of ones already here.
+    pub fn new_candidates(
+        &self,
+        candidates: Vec<import::Candidate>,
+    ) -> Result<(Vec<import::Candidate>, usize)> {
+        let existing = self.index.imported_keys()?;
+        let total = candidates.len();
+        let fresh: Vec<_> = candidates
+            .into_iter()
+            .filter(|c| !existing.contains(&c.key))
+            .collect();
+        let already = total - fresh.len();
+        Ok((fresh, already))
+    }
+
+    /// Write imported notes (copying attachments into `assets/`). Returns the new notes.
+    pub fn import(&mut self, candidates: Vec<import::Candidate>) -> Result<Vec<Note>> {
+        let (fresh, _) = self.new_candidates(candidates)?;
+        let mut notes = Vec::with_capacity(fresh.len());
+        for c in fresh {
+            let mut note = Note::create(c.note);
+            if let Some(updated) = c.updated {
+                note.meta.updated = updated.trunc_subsecs(0).max(note.meta.created);
+            }
+            for file in &c.attachments {
+                let name = format!(
+                    "{}-{}",
+                    note.short_id(),
+                    file.file_name().unwrap_or_default().to_string_lossy()
+                );
+                let dest = self.vault.assets_dir().join(&name);
+                std::fs::copy(file, &dest).map_err(error::io_err(file))?;
+                let embed = format!("![{name}](../assets/{})", name.replace(' ', "%20"));
+                if !note.body.is_empty() {
+                    note.body.push_str("\n\n");
+                }
+                note.body.push_str(&embed);
+            }
+            let abs = self.vault.create(&note)?;
+            let rel = self.vault.rel(&abs);
+            let stamp = self.vault.stamp(&abs)?;
+            self.store_in_index(&rel, &note, stamp, &note.to_markdown()?)?;
+            notes.push(note);
+        }
+        Ok(notes)
+    }
 }
 
 #[cfg(test)]
@@ -388,5 +468,73 @@ mod tests {
         let report = nb.reindex().unwrap();
         assert_eq!(report.indexed, 2);
         assert_eq!(nb.stats().unwrap().notes, 2);
+    }
+
+    #[test]
+    fn review_queue() {
+        let (_dir, mut nb) = notebook();
+        let a = nb.add(new("due soon")).unwrap();
+        assert!(
+            nb.due(10).unwrap().is_empty(),
+            "new notes come back in 3 days"
+        );
+        nb.update(&a.meta.id, |n| n.meta.resurface = Some(review::today()))
+            .unwrap();
+        assert_eq!(nb.due(10).unwrap().len(), 1);
+        assert_eq!(nb.stats().unwrap().due, 1);
+        nb.snooze(&a.meta.id, None).unwrap();
+        assert!(nb.due(10).unwrap().is_empty());
+        nb.update(&a.meta.id, |n| n.meta.resurface = Some(review::today()))
+            .unwrap();
+        nb.update(&a.meta.id, |n| n.set_status(Status::Done))
+            .unwrap();
+        assert!(
+            nb.due(10).unwrap().is_empty(),
+            "done notes stop coming back"
+        );
+    }
+
+    #[test]
+    fn graph_and_links() {
+        let (_dir, mut nb) = notebook();
+        let hub = nb
+            .add(NewNote {
+                tags: vec!["rust".into()],
+                ..new("Rust lifetimes")
+            })
+            .unwrap();
+        let src = nb
+            .add(new("See [[rust lifetimes]] and [[Not yet written]]"))
+            .unwrap();
+        assert_eq!(nb.backlinks(&hub.meta.id).unwrap()[0].id, src.meta.id);
+        let links = nb.links(&src).unwrap();
+        assert_eq!(links[0].id.as_deref(), Some(hub.meta.id.as_str()));
+        assert_eq!(links[1].id, None);
+        let g = nb.graph().unwrap();
+        assert!(g.nodes.iter().any(|n| n.id == "tag:rust"));
+        assert!(g.nodes.iter().any(|n| n.kind == "missing"));
+        assert!(
+            g.edges
+                .iter()
+                .any(|e| e.kind == "link" && e.source == src.meta.id && e.target == hub.meta.id)
+        );
+    }
+
+    #[test]
+    fn import_only_once() {
+        let (dir, mut nb) = notebook();
+        let repos = tempfile::tempdir().unwrap();
+        fs::write(repos.path().join("todo.md"), "fix the build").unwrap();
+        let (found, _) = import::scan(repos.path(), dir.path()).unwrap();
+        assert_eq!(nb.import(found.clone()).unwrap().len(), 1);
+        assert_eq!(nb.import(found).unwrap().len(), 0);
+        let hits = nb
+            .search(
+                &Query::parse("build kind:todo from:import").unwrap(),
+                Order::Score,
+                10,
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
     }
 }
