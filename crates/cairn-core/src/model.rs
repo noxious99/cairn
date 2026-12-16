@@ -32,6 +32,9 @@ pub struct Hit {
     /// Matching excerpt for text searches, with highlight markers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    /// When it was moved to the trash (trash listings only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +52,9 @@ pub struct Stats {
     pub inbox: u64,
     /// Due for review today.
     pub due: u64,
+    /// In the trash.
+    #[serde(default)]
+    pub trash: u64,
 }
 
 /// A note referenced from another note.

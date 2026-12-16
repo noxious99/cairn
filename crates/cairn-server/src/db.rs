@@ -154,6 +154,7 @@ fn hit_from_row(r: &PgRow, now: DateTime<Utc>) -> Hit {
         backlinks: r.get::<i64, _>("backlinks").max(0) as u32,
         score: 0.0,
         snippet: r.try_get("snippet").ok().flatten(),
+        deleted_at: r.try_get("deleted_at").ok().flatten(),
     };
     let relevance: f32 = r.try_get("relevance").unwrap_or(1.0);
     hit.score = rank::score(&Signals {
@@ -627,6 +628,44 @@ impl Db {
         self.get(user_id, id).await
     }
 
+    /// Notes in the trash, most recently deleted first.
+    pub async fn trashed(&self, user_id: &str) -> Result<Vec<Hit>> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {HIT_COLUMNS}, n.deleted_at FROM notes n
+             WHERE n.user_id = $1 AND n.deleted_at IS NOT NULL
+             ORDER BY n.deleted_at DESC LIMIT 1000"
+        )))
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let now = Utc::now();
+        Ok(rows.iter().map(|r| hit_from_row(r, now)).collect())
+    }
+
+    /// Delete a note in the trash for good.
+    pub async fn purge(&self, user_id: &str, id: &str) -> Result<()> {
+        let done = sqlx::query(
+            "DELETE FROM notes WHERE user_id = $1 AND id = $2 AND deleted_at IS NOT NULL",
+        )
+        .bind(user_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(ApiError::NotFound(id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Delete everything in the trash for good. Returns how many notes went.
+    pub async fn empty_trash(&self, user_id: &str) -> Result<u64> {
+        let done = sqlx::query("DELETE FROM notes WHERE user_id = $1 AND deleted_at IS NOT NULL")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected())
+    }
+
     pub async fn record_open(&self, user_id: &str, id: &str) -> Result<()> {
         sqlx::query("UPDATE notes SET opens = opens + 1 WHERE user_id = $1 AND id = $2")
             .bind(user_id)
@@ -783,12 +822,13 @@ impl Db {
     pub async fn stats(&self, user_id: &str) -> Result<Stats> {
         let today = review::today();
         let r = sqlx::query(
-            "SELECT count(*),
-                    count(*) FILTER (WHERE status = 'inbox'),
-                    count(*) FILTER (WHERE status IN ('inbox', 'active') AND (
+            "SELECT count(*) FILTER (WHERE deleted_at IS NULL),
+                    count(*) FILTER (WHERE deleted_at IS NULL AND status = 'inbox'),
+                    count(*) FILTER (WHERE deleted_at IS NULL AND status IN ('inbox', 'active') AND (
                         (resurface IS NOT NULL AND resurface <= $2) OR
-                        (resurface IS NULL AND status = 'inbox' AND created < $3)))
-             FROM notes WHERE user_id = $1 AND deleted_at IS NULL",
+                        (resurface IS NULL AND status = 'inbox' AND created < $3))),
+                    count(*) FILTER (WHERE deleted_at IS NOT NULL)
+             FROM notes WHERE user_id = $1",
         )
         .bind(user_id)
         .bind(today)
@@ -799,6 +839,7 @@ impl Db {
             notes: r.get::<i64, _>(0) as u64,
             inbox: r.get::<i64, _>(1) as u64,
             due: r.get::<i64, _>(2) as u64,
+            trash: r.get::<i64, _>(3) as u64,
         })
     }
 

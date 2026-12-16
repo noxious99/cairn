@@ -62,6 +62,8 @@ pub fn router(state: AppState) -> Router {
         .route("/notes/{id}/open", post(record_open))
         .route("/notes/{id}/snooze", post(snooze))
         .route("/notes/{id}/restore", post(restore))
+        .route("/trash", get(trashed).delete(empty_trash))
+        .route("/trash/{id}", axum::routing::delete(purge))
         .route("/resolve/{fragment}", get(resolve))
         .route("/review", get(review))
         .route("/graph", get(graph))
@@ -287,6 +289,29 @@ async fn restore(
     Path(id): Path<String>,
 ) -> Result<Json<NoteDto>> {
     Ok(Json(state.db.restore(&auth.user.id, &id).await?))
+}
+
+async fn trashed(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Vec<Hit>>> {
+    Ok(Json(state.db.trashed(&auth.user.id).await?))
+}
+
+/// Delete one note in the trash for good.
+async fn purge(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    state.db.purge(&auth.user.id, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete everything in the trash for good.
+async fn empty_trash(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>> {
+    let deleted = state.db.empty_trash(&auth.user.id).await?;
+    Ok(Json(serde_json::json!({ "deleted": deleted })))
 }
 
 async fn record_open(

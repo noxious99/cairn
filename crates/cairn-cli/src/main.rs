@@ -74,8 +74,13 @@ enum Command {
     Set(SetArgs),
     /// Mark a note as done
     Done { id: String },
-    /// Move a note to the trash (kept 30 days)
+    /// Move a note to the trash (kept 30 days; see `tn trash`)
     Rm { id: String },
+    /// List the trash, or restore, delete or empty it
+    Trash {
+        #[command(subcommand)]
+        action: Option<TrashAction>,
+    },
     /// Go through notes due for review: done, snooze, keep, archive or open
     Review {
         #[arg(short = 'n', long, default_value_t = 10)]
@@ -168,6 +173,20 @@ struct SetArgs {
     untag: Vec<String>,
     #[arg(short, long)]
     url: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum TrashAction {
+    /// Take a note back out of the trash
+    Restore { id: String },
+    /// Delete a note in the trash for good
+    Delete { id: String },
+    /// Delete everything in the trash for good
+    Empty {
+        /// Don't ask first
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -305,6 +324,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Trash { action } => trash(&api, action, json),
         Command::Review { limit } => review(&api, limit, json),
         Command::Snooze { id, days } => {
             let note = resolve(&api, &id)?;
@@ -353,6 +373,9 @@ fn run(cli: Cli) -> Result<()> {
                     "notes   {} ({} in inbox, {} due for review)",
                     stats.notes, stats.inbox, stats.due
                 );
+                if stats.trash > 0 {
+                    println!("trash   {} (`tn trash`)", stats.trash);
+                }
                 if queued > 0 {
                     println!("queued  {queued} not sent yet");
                 }
@@ -765,6 +788,90 @@ fn review(api: &Api, limit: usize, json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ----------------------------------------------------------------------- trash
+
+/// A trashed note by the end of its id (the 6-character short id) or part of its title.
+fn find_trashed(trashed: &[Hit], fragment: &str) -> Result<Hit> {
+    let upper = fragment.trim().to_uppercase();
+    let lower = fragment.trim().to_lowercase();
+    let mut found: Vec<&Hit> = trashed.iter().filter(|h| h.id.ends_with(&upper)).collect();
+    if found.is_empty() {
+        found = trashed
+            .iter()
+            .filter(|h| h.title.to_lowercase().contains(&lower))
+            .collect();
+    }
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => bail!("nothing in the trash matches '{fragment}'"),
+        _ => bail!("'{fragment}' matches several notes in the trash; use the id"),
+    }
+}
+
+fn trash(api: &Api, action: Option<TrashAction>, json: bool) -> Result<()> {
+    let trashed: Vec<Hit> = api.get("/api/trash")?;
+    match action {
+        None => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&trashed)?);
+            } else if trashed.is_empty() {
+                output::dim("trash is empty");
+            } else {
+                for hit in &trashed {
+                    output::hit_line(hit);
+                }
+                output::dim("notes are deleted for good 30 days after they were trashed");
+            }
+            Ok(())
+        }
+        Some(TrashAction::Restore { id }) => {
+            let hit = find_trashed(&trashed, &id)?;
+            let note: NoteDto = api.post(&format!("/api/notes/{}/restore", hit.id), &())?;
+            finish(&note, "restored", json)
+        }
+        Some(TrashAction::Delete { id }) => {
+            let hit = find_trashed(&trashed, &id)?;
+            api.delete(&format!("/api/trash/{}", hit.id))?;
+            if json {
+                println!("{}", serde_json::json!({ "id": hit.id, "deleted": true }));
+            } else {
+                output::saved(
+                    "deleted",
+                    &hit.short_id,
+                    &format!("{} (for good)", hit.title),
+                );
+            }
+            Ok(())
+        }
+        Some(TrashAction::Empty { yes }) => {
+            if trashed.is_empty() {
+                output::dim("trash is already empty");
+                return Ok(());
+            }
+            if !yes {
+                if !std::io::stdin().is_terminal() {
+                    bail!("add --yes to empty the trash without asking");
+                }
+                let answer = prompt(&format!(
+                    "Delete {} note(s) in the trash for good? [y/N] ",
+                    trashed.len()
+                ))?;
+                if !answer.eq_ignore_ascii_case("y") {
+                    println!("kept");
+                    return Ok(());
+                }
+            }
+            let result: serde_json::Value = api.send_delete_json("/api/trash")?;
+            if json {
+                println!("{result}");
+            } else {
+                println!("trash emptied: {} deleted for good", result["deleted"]);
+            }
+            Ok(())
+        }
+    }
 }
 
 // ------------------------------------------------------------- import / export

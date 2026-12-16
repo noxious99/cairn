@@ -4,11 +4,11 @@
   import Stones from './Stones.svelte';
   import type { Snippet } from 'svelte';
 
-  let { hit, actions }: { hit: Hit; actions?: Snippet<[Hit]> } = $props();
+  let { hit, actions, link = true }: { hit: Hit; actions?: Snippet<[Hit]>; link?: boolean } = $props();
 </script>
 
 <li class="row">
-  <a class="hit" href="#/note/{hit.id}">
+  <svelte:element this={link ? 'a' : 'div'} class="hit" href={link ? `#/note/${hit.id}` : undefined}>
     <span class="blaze {hit.kind}" title={hit.kind}></span>
     <span class="text">
       <span class="title">{hit.title}</span>
@@ -24,7 +24,7 @@
       </span>
     </span>
     <Stones level={hit.priority} />
-  </a>
+  </svelte:element>
   {#if actions}
     <div class="actions">{@render actions(hit)}</div>
   {/if}

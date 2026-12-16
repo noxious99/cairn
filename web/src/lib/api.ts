@@ -36,6 +36,8 @@ export interface Hit {
   backlinks: number;
   score: number;
   snippet?: string;
+  /** Set in trash listings. */
+  deleted_at?: string;
 }
 
 export interface Meta {
@@ -89,6 +91,7 @@ export interface Stats {
   notes: number;
   inbox: number;
   due: number;
+  trash: number;
 }
 
 export interface TagCount {
@@ -231,7 +234,12 @@ export const api = {
   create: (note: NoteInput, timeoutMs?: number) => request<NoteDto>('POST', '/api/notes', note, timeoutMs),
   update: (id: string, patch: NotePatch, version?: number) =>
     request<NoteDto>('PATCH', `/api/notes/${q(id)}`, { ...patch, version }),
+  /** Move to the trash. */
   trash: (id: string) => request<void>('DELETE', `/api/notes/${q(id)}`),
+  trashed: () => request<Hit[]>('GET', '/api/trash'),
+  /** Delete a trashed note for good. */
+  purge: (id: string) => request<void>('DELETE', `/api/trash/${q(id)}`),
+  emptyTrash: () => request<{ deleted: number }>('DELETE', '/api/trash'),
   restore: (id: string) => request<NoteDto>('POST', `/api/notes/${q(id)}/restore`, {}),
   opened: (id: string) => request<void>('POST', `/api/notes/${q(id)}/open`, {}),
   snooze: (id: string, days?: number) => request<NoteDto>('POST', `/api/notes/${q(id)}/snooze`, { days }),

@@ -138,11 +138,48 @@ async fn run(db: &Db, alice: &str, bob: &str) -> Result<(), ApiError> {
     );
     assert_eq!(db.stats(alice).await?.notes, 2);
 
-    // Trash and restore
+    // Trash, restore, delete for good, empty
     db.trash(alice, &hub.id).await?;
-    assert_eq!(db.stats(alice).await?.notes, 1);
+    let stats = db.stats(alice).await?;
+    assert_eq!((stats.notes, stats.trash), (1, 1));
+    let trashed = db.trashed(alice).await?;
+    assert_eq!(trashed[0].id, hub.id);
+    assert!(trashed[0].deleted_at.is_some());
+    assert!(db.trashed(bob).await?.is_empty());
+    assert!(matches!(
+        db.purge(bob, &hub.id).await,
+        Err(ApiError::NotFound(_))
+    ));
     db.restore(alice, &hub.id).await?;
     assert_eq!(db.stats(alice).await?.notes, 2);
+    assert!(
+        matches!(db.purge(alice, &hub.id).await, Err(ApiError::NotFound(_))),
+        "only trashed notes can be purged"
+    );
+    let extra = db
+        .create(
+            alice,
+            NoteInput {
+                body: "short-lived".into(),
+                ..NoteInput::default()
+            },
+        )
+        .await?;
+    db.trash(alice, &extra.id).await?;
+    db.purge(alice, &extra.id).await?;
+    assert!(db.trashed(alice).await?.is_empty());
+    let extra = db
+        .create(
+            alice,
+            NoteInput {
+                body: "also short-lived".into(),
+                ..NoteInput::default()
+            },
+        )
+        .await?;
+    db.trash(alice, &extra.id).await?;
+    assert_eq!(db.empty_trash(alice).await?, 1);
+    assert_eq!(db.stats(alice).await?.trash, 0);
 
     // Import never duplicates
     let batch = vec![NoteInput {

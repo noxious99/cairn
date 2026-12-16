@@ -142,6 +142,11 @@ impl Api {
         self.send(self.request(reqwest::Method::PATCH, path).json(body))
     }
 
+    /// DELETE that returns a JSON body.
+    pub fn send_delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.send(self.request(reqwest::Method::DELETE, path))
+    }
+
     pub fn delete(&self, path: &str) -> Result<()> {
         self.send::<Option<()>>(self.request(reqwest::Method::DELETE, path))?;
         Ok(())

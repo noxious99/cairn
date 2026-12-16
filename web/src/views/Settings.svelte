@@ -67,6 +67,7 @@
     <h2>Account</h2>
     <p>Signed in as <strong>{session.user?.username}</strong> on {serverUrl() || location.origin}.</p>
     {#if queued}<p class="muted">{queued} note(s) saved on this device, waiting for the server.</p>{/if}
+    <p><a href="#/trash">Trash</a>: deleted notes, kept for 30 days.</p>
     <button class="btn" onclick={logout}>Sign out</button>
   </div>
 
@@ -94,7 +95,7 @@
       <dt><kbd>/</kbd></dt><dd>Search</dd>
       <dt><kbd>n</kbd></dt><dd>New note</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>Save the note you're writing</dd>
-      <dt><kbd>d</kbd> <kbd>s</kbd> <kbd>k</kbd> <kbd>a</kbd></dt><dd>In review: done, snooze, keep, archive</dd>
+      <dt><kbd>d</kbd> <kbd>s</kbd> <kbd>k</kbd> <kbd>a</kbd> <kbd>x</kbd></dt><dd>In review: done, snooze, keep, archive, delete</dd>
     </dl>
   </div>
 

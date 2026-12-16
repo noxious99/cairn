@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Notes due today, one at a time. Keys: d done, s snooze, k keep, a archive, o open, n skip.
+  // Notes due today, one at a time. Keys: d done, s snooze, k keep, a archive, x delete, o open, n skip.
   import { api, type Hit, type NoteDto, type Status } from '../lib/api';
   import { age, renderMarkdown, shortDate } from '../lib/format';
-  import { changed, fail, go, toast } from '../lib/state.svelte';
+  import { changed, fail, go, toast, trashNote } from '../lib/state.svelte';
 
   let due = $state<Hit[]>([]);
   let index = $state(0);
@@ -61,6 +61,10 @@
       await api.snooze(current.id);
     }, 'Kept');
   }
+  function remove() {
+    const { id, title } = current;
+    void act(() => trashNote(id, title, api));
+  }
   function archive() {
     void act(setStatus('archived'), 'Archived');
   }
@@ -72,6 +76,7 @@
       s: snooze,
       k: keep,
       a: archive,
+      x: remove,
       o: () => current && go(`#/note/${current.id}`),
       n: () => index++,
     };
@@ -118,6 +123,7 @@
       <button class="btn" onclick={snooze} disabled={busy}>Snooze <kbd>s</kbd></button>
       <button class="btn" onclick={keep} disabled={busy} title="Out of the inbox, back for review later">Keep <kbd>k</kbd></button>
       <button class="btn" onclick={archive} disabled={busy}>Archive <kbd>a</kbd></button>
+      <button class="btn danger" onclick={remove} disabled={busy}>Delete <kbd>x</kbd></button>
       <a class="btn quiet" href="#/note/{current.id}">Open <kbd>o</kbd></a>
       <button class="btn quiet" onclick={() => index++}>Skip <kbd>n</kbd></button>
     </div>

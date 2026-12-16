@@ -103,10 +103,11 @@ Everywhere — web, phone, desktop, extension and `tn login` — signing in work
 
 Open your server's address in a browser.
 
-- **Inbox** has a box at the top for new notes; `Ctrl+Enter` saves. Below it is everything not yet sorted, with **Keep**, **Done** and **Archive** on each note.
+- **Inbox** has a box at the top for new notes; `Ctrl+Enter` saves. Type `#` and Cairn suggests the tags you already use, most used first: `↑`/`↓` to choose, `Enter` or `Tab` to add. Below the box is everything not yet sorted, with **Keep**, **Done**, **Archive** and **Delete** on each note.
 - **Search** is the box at the top; press `/` to jump to it. With nothing typed, the search page lists the filters.
-- **A note's page** shows it rendered. **Edit** opens a Markdown editor that saves as you type. The side panel has status, priority (click the stones), tags, and when it comes back for review. Below the note are the notes that link to it, and the notes it links to; a link to a note that doesn't exist yet creates it.
-- **Review** shows notes due today one at a time. Keys: `d` done, `s` snooze, `k` keep, `a` archive, `o` open, `n` skip.
+- **A note's page** shows it rendered, with **Delete** at the top right. **Edit** opens a Markdown editor that saves as you type, and suggests tags after `#` too. The side panel has status, priority (click the stones), tags, and when it comes back for review. Below the note are the notes that link to it, and the notes it links to; a link to a note that doesn't exist yet creates it.
+- **Review** shows notes due today one at a time. Keys: `d` done, `s` snooze, `k` keep, `a` archive, `x` delete, `o` open, `n` skip.
+- **Trash** holds deleted notes. **Restore** puts one back; **Delete forever** removes it for good; **Empty trash** removes them all (each asks first). Anything left in the trash is deleted automatically after 30 days. Deleting a note anywhere else shows **Undo** for a few seconds.
 - **Graph** draws notes as blazes, connected by links, tags, sites and repos. Click anything to go to it.
 - **Settings**: change password, sign out, light or dark theme, delete account.
 
@@ -153,6 +154,10 @@ tn set a1b2c3 -s active -p 3 -t parser        # status, priority, tags
 tn done a1b2c3
 tn snooze a1b2c3 7
 tn rm a1b2c3                                  # to the trash (kept 30 days)
+tn trash                                      # what's in the trash
+tn trash restore a1b2c3                       # put it back (id or part of the title)
+tn trash delete a1b2c3                        # delete it for good
+tn trash empty                                # delete everything in the trash (asks first)
 
 tn import keep ~/Downloads/Takeout            # Google Keep export; add --apply to import
 tn import scan F:\                            # stray note.md / todo.md files in your repos

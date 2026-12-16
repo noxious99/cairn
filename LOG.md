@@ -36,3 +36,8 @@ Storage moved to **Neon only**, behind one server, with **accounts**. The local 
 - **Tested**: 19 core + 8 server unit tests, an integration test against Neon (two throwaway users, isolation, search, links, versions, trash, import), CLI end to end against a local server, UI screenshots (desktop/mobile, light/dark).
 
 Next: deploy to Render; then search by meaning (pgvector) and the Claude Code connection (MCP).
+
+## 2026-12-17: tag suggestions, trash
+
+- **Tag suggestions.** Typing `#` in the capture box (inbox, new note, desktop quick capture) shows matching tags under the text, most used first; ↑/↓, Enter/Tab, Esc. The note editor uses CodeMirror's autocomplete with the same list. Tags come from `GET /api/tags`, cached for a minute and dropped whenever notes change. CodeMirror's own tooltip style (`.cm-tooltip.cm-tooltip-autocomplete > ul`) beats a plainer selector, so the theme has to match its specificity to change the font.
+- **Trash.** Delete buttons on inbox rows, the note page and review (`x`), each with Undo. A Trash page lists deleted notes with Restore and Delete forever, plus Empty trash; both permanent actions confirm inline rather than with `confirm()`, which isn't reliable inside the desktop app's webview. New endpoints: `GET /api/trash`, `DELETE /api/trash/{id}` (only notes already in the trash), `DELETE /api/trash`. `Stats` gained `trash`. CLI: `tn trash`, `tn trash restore|delete <id>`, `tn trash empty [--yes]`. The Neon test covers listing, isolation between users, and both kinds of permanent delete.

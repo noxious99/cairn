@@ -12,6 +12,7 @@
   import Search from './views/Search.svelte';
   import Settings from './views/Settings.svelte';
   import Tags from './views/Tags.svelte';
+  import Trash from './views/Trash.svelte';
 
   try {
     const theme = localStorage.getItem('cairn.theme');
@@ -75,6 +76,7 @@
     { name: 'all', label: 'All notes', count: () => counts.notes },
     { name: 'graph', label: 'Graph', count: () => 0 },
     { name: 'tags', label: 'Tags', count: () => 0 },
+    { name: 'trash', label: 'Trash', count: () => counts.trash },
   ];
 
   const active = (name: string) => route.name === name || (name === 'all' && route.name === 'note');
@@ -151,6 +153,7 @@
           {#await import('./views/GraphView.svelte') then m}<m.default />{/await}
         {:else if route.name === 'tags'}<Tags />
         {:else if route.name === 'settings'}<Settings />
+        {:else if route.name === 'trash'}<Trash />
         {:else if route.name === 'new'}<NewNote />
         {:else}<Inbox />{/if}
       {/key}

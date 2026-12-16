@@ -3,7 +3,7 @@
   import { ApiError, KINDS, STATUSES, api, type Kind, type NoteDto, type NotePatch, type Status } from '../lib/api';
   import { longDate, renderMarkdown, repoName, shortDate } from '../lib/format';
   import Stones from '../lib/Stones.svelte';
-  import { changed, fail, go, toast } from '../lib/state.svelte';
+  import { changed, fail, go, toast, trashNote } from '../lib/state.svelte';
 
   let { id }: { id: string } = $props();
 
@@ -97,13 +97,8 @@
 
   async function trash() {
     if (!note) return;
-    const { id: noteId, meta } = note;
     try {
-      await api.trash(noteId);
-      changed();
-      toast(`Moved to trash: ${meta.title}`, {
-        action: { label: 'Undo', run: () => void api.restore(noteId).then(() => { changed(); go(`#/note/${noteId}`); }, fail) },
-      });
+      await trashNote(note.id, note.meta.title, api);
       history.length > 1 ? history.back() : go('#/inbox');
     } catch (e) {
       fail(e);
@@ -136,6 +131,7 @@
           {#each KINDS as k (k)}<option value={k}>{kindLabels[k]}</option>{/each}
         </select>
         <span class="muted small">{note.short_id}</span>
+        <button class="btn quiet danger delete" onclick={trash} title="Move to trash (restore it from Trash)">Delete</button>
         {#if saving}<span class="muted small">Saving…</span>{/if}
       </div>
       <textarea
@@ -247,7 +243,6 @@
           <dt>Changed</dt><dd>{longDate(note.meta.updated)}</dd>
         </dl>
 
-        <button class="btn danger quiet" onclick={trash}>Move to trash</button>
       </aside>
     </div>
   </article>
@@ -256,6 +251,9 @@
 <style>
   .note header {
     margin: 0.25rem 0 1rem;
+  }
+  .kind-line .delete {
+    margin-left: auto;
   }
   .kind-line {
     display: flex;

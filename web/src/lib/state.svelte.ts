@@ -67,6 +67,18 @@ export function dismiss(id: number) {
   if (i >= 0) toasts.splice(i, 1);
 }
 
+/** Move a note to the trash, with Undo. */
+export async function trashNote(id: string, title: string, api: {
+  trash: (id: string) => Promise<void>;
+  restore: (id: string) => Promise<unknown>;
+}) {
+  await api.trash(id);
+  changed();
+  toast(`Moved to trash: ${title}`, {
+    action: { label: 'Undo', run: () => void api.restore(id).then(changed, fail) },
+  });
+}
+
 export function fail(e: unknown) {
   toast(e instanceof Error ? e.message : String(e), { error: true });
 }
@@ -74,7 +86,7 @@ export function fail(e: unknown) {
 // ---------------------------------------------------------------- counters
 // Inbox / due counts shown in the navigation; refreshed after changes.
 
-export const counts = $state({ inbox: 0, due: 0, notes: 0, queued: 0, version: 0 });
+export const counts = $state({ inbox: 0, due: 0, notes: 0, trash: 0, queued: 0, version: 0 });
 
 /** Ask views to reload their data. */
 export function changed() {

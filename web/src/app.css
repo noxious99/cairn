@@ -236,6 +236,10 @@ select {
   background: var(--sunk);
 }
 
+.btn.quiet.danger:hover {
+  color: var(--danger);
+}
+
 .btn:disabled {
   opacity: 0.55;
   cursor: default;

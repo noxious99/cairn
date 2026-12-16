@@ -3,7 +3,7 @@
   import { api, type Hit, type Status } from '../lib/api';
   import Capture from '../lib/Capture.svelte';
   import NoteRow from '../lib/NoteRow.svelte';
-  import { changed, counts, fail, toast } from '../lib/state.svelte';
+  import { changed, counts, fail, toast, trashNote } from '../lib/state.svelte';
 
   let hits = $state<Hit[]>([]);
   let loaded = $state(false);
@@ -18,6 +18,16 @@
   });
 
   const verbs: Record<Status, string> = { active: 'Kept', done: 'Done', archived: 'Archived', inbox: 'Back in inbox' };
+
+  async function remove(hit: Hit) {
+    hits = hits.filter((h) => h.id !== hit.id);
+    try {
+      await trashNote(hit.id, hit.title, api);
+    } catch (e) {
+      fail(e);
+      changed();
+    }
+  }
 
   async function move(hit: Hit, status: Status) {
     hits = hits.filter((h) => h.id !== hit.id);
@@ -59,6 +69,7 @@
             <button class="btn quiet" onclick={() => move(h, 'active')} title="Keep it, out of the inbox">Keep</button>
             <button class="btn quiet" onclick={() => move(h, 'done')}>Done</button>
             <button class="btn quiet" onclick={() => move(h, 'archived')}>Archive</button>
+            <button class="btn quiet danger" onclick={() => remove(h)}>Delete</button>
           {/snippet}
         </NoteRow>
       {/each}
