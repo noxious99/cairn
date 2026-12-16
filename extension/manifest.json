@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Cairn",
+  "version": "0.1.0",
+  "description": "Save the text you selected, a link, or the whole page to Cairn.",
+  "permissions": ["contextMenus", "storage", "activeTab", "scripting"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_title": "Save to Cairn",
+    "default_popup": "popup.html",
+    "default_icon": { "64": "icons/icon-64.png", "192": "icons/icon-192.png" }
+  },
+  "options_page": "popup.html?settings",
+  "commands": {
+    "save-selection": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Save the selection (or the page) to Cairn"
+    }
+  },
+  "icons": { "64": "icons/icon-64.png", "192": "icons/icon-192.png" }
+}

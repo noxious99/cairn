@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cairn</title>
+    <style>
+      :root {
+        --page: #e6e9e6;
+        --surface: #f4f6f3;
+        --ink: #1e2b30;
+        --muted: #5f6b67;
+        --rule: #c9cfcb;
+        --accent: #1f5f8b;
+        --accent-ink: #f4f6f3;
+        --danger: #b3382a;
+        color-scheme: light;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #172024;
+          --surface: #1e2a2f;
+          --ink: #dce3df;
+          --muted: #93a09b;
+          --rule: #2f3d42;
+          --accent: #6aa9d8;
+          --accent-ink: #10181b;
+          --danger: #e0705f;
+          color-scheme: dark;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        width: 22rem;
+        padding: 0.9rem;
+        background: var(--page);
+        color: var(--ink);
+        font: 14px/1.45 system-ui, sans-serif;
+      }
+      h1 {
+        font-size: 1.05rem;
+        margin: 0 0 0.6rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+      }
+      h1 small {
+        font-weight: 400;
+        color: var(--muted);
+        font-size: 0.8rem;
+      }
+      form {
+        display: grid;
+        gap: 0.6rem;
+      }
+      label {
+        display: grid;
+        gap: 0.25rem;
+        font-weight: 600;
+        font-size: 0.8rem;
+      }
+      input,
+      textarea,
+      select {
+        font: inherit;
+        color: inherit;
+        width: 100%;
+        border: 1px solid var(--rule);
+        background: var(--surface);
+        border-radius: 3px;
+        padding: 0.4rem 0.5rem;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 6rem;
+      }
+      .row {
+        display: flex;
+        gap: 0.4rem;
+        align-items: center;
+      }
+      .row select {
+        width: auto;
+      }
+      button {
+        font: inherit;
+        font-weight: 600;
+        border: 1px solid var(--rule);
+        background: var(--surface);
+        color: inherit;
+        border-radius: 3px;
+        padding: 0.35rem 0.8rem;
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-ink);
+        margin-left: auto;
+      }
+      button.link {
+        border: 0;
+        background: none;
+        color: var(--muted);
+        padding: 0;
+        font-weight: 500;
+      }
+      .from {
+        color: var(--muted);
+        font-size: 0.8rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        margin: 0;
+      }
+      .msg {
+        margin: 0.6rem 0 0;
+        font-size: 0.85rem;
+      }
+      .msg.error {
+        color: var(--danger);
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <section id="signin" hidden>
+      <h1>Sign in to Cairn</h1>
+      <form id="signin-form">
+        <label>Server<input id="server" type="url" placeholder="https://your-cairn.onrender.com" required /></label>
+        <label>Username<input id="username" autocomplete="username" required /></label>
+        <p id="signin-step" class="from" hidden></p>
+        <label id="password-label" hidden>Password<input id="password" type="password" autocomplete="current-password" /></label>
+        <label id="confirm-label" hidden>Password again<input id="confirm" type="password" autocomplete="new-password" /></label>
+        <div class="row"><button id="signin-button" class="primary">Continue</button></div>
+      </form>
+    </section>
+
+    <section id="save" hidden>
+      <h1>Save to Cairn <small id="who"></small></h1>
+      <form id="save-form">
+        <p id="from" class="from"></p>
+        <textarea id="text" placeholder="Selected text, or write a note about this page"></textarea>
+        <div class="row">
+          <select id="kind" aria-label="Kind">
+            <option value="snippet">Snippet</option>
+            <option value="note">Note</option>
+            <option value="idea">Idea</option>
+            <option value="fix">Fix</option>
+            <option value="todo">To do</option>
+          </select>
+          <button class="primary" id="save-button">Save</button>
+        </div>
+        <div class="row">
+          <button type="button" class="link" id="signout">Sign out</button>
+          <span class="from" style="margin-left: auto">Alt+Shift+S saves without opening this</span>
+        </div>
+      </form>
+    </section>
+
+    <p id="msg" class="msg" role="status"></p>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

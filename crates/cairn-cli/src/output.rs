@@ -70,7 +70,12 @@ pub fn hit_line(hit: &Hit) {
 
 /// The matching excerpt under a search result, with matched words highlighted.
 pub fn snippet_line(snippet: &str) {
-    let flat = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = snippet
+        .replace("[[", "")
+        .replace("]]", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let styled = flat
         .replace(HIGHLIGHT_START, &MATCH.render().to_string())
         .replace(
