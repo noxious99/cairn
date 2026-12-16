@@ -9,8 +9,10 @@ use cairn_server::db::Db;
 use cairn_server::error::ApiError;
 
 fn database_url() -> Option<String> {
-    let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.env"));
-    std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty())
+    cairn_server::database_url_from(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.env"
+    )))
 }
 
 fn throwaway_name() -> String {

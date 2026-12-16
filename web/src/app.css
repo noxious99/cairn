@@ -1,0 +1,330 @@
+@import './fonts.css';
+
+/* ------------------------------------------------------------------ tokens */
+/* Granite and slate, with trail-blaze colours that mark each kind of note. */
+
+:root {
+  --page: #e6e9e6;
+  --surface: #f4f6f3;
+  --sunk: #dde1dd;
+  --ink: #1e2b30;
+  --muted: #5f6b67;
+  --rule: #c9cfcb;
+  --accent: #1f5f8b;
+  --accent-ink: #f4f6f3;
+  --danger: #b3382a;
+  --mark: #f2d98a;
+  --focus: #1f5f8b;
+
+  --blaze-note: #fbfbf8;
+  --blaze-snippet: #2c6ea3;
+  --blaze-idea: #d9a91c;
+  --blaze-fix: #2e7d4f;
+  --blaze-todo: #c23b2a;
+  --blaze-edge: rgba(30, 43, 48, 0.35);
+
+  --stone: #9aa49f;
+  --stone-on: #1e2b30;
+
+  --font: 'Overpass', system-ui, sans-serif;
+  --mono: 'Overpass Mono', ui-monospace, monospace;
+  --radius: 3px;
+  --measure: 72ch;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --page: #172024;
+    --surface: #1e2a2f;
+    --sunk: #141b1e;
+    --ink: #dce3df;
+    --muted: #93a09b;
+    --rule: #2f3d42;
+    --accent: #6aa9d8;
+    --accent-ink: #10181b;
+    --danger: #e0705f;
+    --mark: #5c4a12;
+    --focus: #6aa9d8;
+    --blaze-note: #e9ece8;
+    --blaze-snippet: #4b8cc2;
+    --blaze-idea: #e0b53a;
+    --blaze-fix: #4c9a6c;
+    --blaze-todo: #d4574a;
+    --blaze-edge: rgba(0, 0, 0, 0.5);
+    --stone: #4d5b58;
+    --stone-on: #dce3df;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --page: #172024;
+  --surface: #1e2a2f;
+  --sunk: #141b1e;
+  --ink: #dce3df;
+  --muted: #93a09b;
+  --rule: #2f3d42;
+  --accent: #6aa9d8;
+  --accent-ink: #10181b;
+  --danger: #e0705f;
+  --mark: #5c4a12;
+  --focus: #6aa9d8;
+  --blaze-note: #e9ece8;
+  --blaze-snippet: #4b8cc2;
+  --blaze-idea: #e0b53a;
+  --blaze-fix: #4c9a6c;
+  --blaze-todo: #d4574a;
+  --blaze-edge: rgba(0, 0, 0, 0.5);
+  --stone: #4d5b58;
+  --stone-on: #dce3df;
+  color-scheme: dark;
+}
+
+/* -------------------------------------------------------------------- base */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.15;
+  margin: 0;
+}
+
+/* Type scale: 13 / 16 / 20 / 26 / 34 */
+h1 {
+  font-size: 1.625rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+h3 {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.18em;
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+kbd {
+  border: 1px solid var(--rule);
+  border-bottom-width: 2px;
+  border-radius: var(--radius);
+  padding: 0 0.3em;
+  background: var(--surface);
+}
+
+mark {
+  background: var(--mark);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 0.8125rem;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- controls */
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+.btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 0.35em 0.8em 0.25em;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  border-color: var(--muted);
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn.danger {
+  color: var(--danger);
+}
+
+.btn.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.btn.quiet:hover {
+  color: var(--ink);
+  background: var(--sunk);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.field {
+  width: 100%;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 0.5em 0.7em 0.4em;
+}
+
+.field:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+label.stack {
+  display: grid;
+  gap: 0.3rem;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+/* ----------------------------------------------------------- blaze & stones */
+/* A blaze is the painted rectangle hikers follow; here it marks a note's kind. */
+
+.blaze {
+  display: inline-block;
+  flex: none;
+  width: 0.5rem;
+  height: 1.15rem;
+  border-radius: 1px;
+  box-shadow: inset 0 0 0 1px var(--blaze-edge);
+  background: var(--blaze-note);
+}
+.blaze.snippet {
+  background: var(--blaze-snippet);
+}
+.blaze.idea {
+  background: var(--blaze-idea);
+}
+.blaze.fix {
+  background: var(--blaze-fix);
+}
+.blaze.todo {
+  background: var(--blaze-todo);
+}
+
+.markdown {
+  max-width: var(--measure);
+  overflow-wrap: anywhere;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown pre {
+  background: var(--sunk);
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius);
+  overflow-x: auto;
+}
+.markdown :not(pre) > code {
+  background: var(--sunk);
+  padding: 0.05em 0.3em;
+  border-radius: 2px;
+}
+.markdown blockquote {
+  margin: 1em 0;
+  padding-left: 1em;
+  border-left: 3px solid var(--rule);
+  color: var(--muted);
+}
+.markdown img {
+  max-width: 100%;
+}
+.markdown h1,
+.markdown h2,
+.markdown h3 {
+  margin: 1.2em 0 0.4em;
+}
+.markdown li > input[type='checkbox'] {
+  margin-right: 0.4em;
+}
+.markdown .wikilink {
+  text-decoration-style: dotted;
+}
+.markdown .wikilink.missing {
+  color: var(--muted);
+}

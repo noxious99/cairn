@@ -262,10 +262,24 @@ async fn save<'e>(
     Ok(())
 }
 
+/// Neon's pooled endpoint (`…-pooler.…`) runs in transaction mode, which mixes up
+/// concurrent queries' prepared statements. Use the direct endpoint instead: the
+/// same host without `-pooler`.
+pub fn direct_url(url: &str) -> String {
+    match url.find("-pooler.") {
+        Some(_) if url.contains(".neon.tech") => {
+            tracing::info!("using Neon's direct endpoint instead of the pooled one");
+            url.replacen("-pooler.", ".", 1)
+        }
+        _ => url.to_string(),
+    }
+}
+
 impl Db {
-    /// Connect and create or update the schema. Use Neon's *direct* (not pooled)
-    /// connection string.
+    /// Connect and create or update the schema. A Neon pooled URL is switched to
+    /// the direct endpoint (see [`direct_url`]).
     pub async fn connect(url: &str) -> Result<Db> {
+        let url = direct_url(url);
         let options: PgConnectOptions = url
             .parse()
             .map_err(|e| ApiError::Internal(format!("bad DATABASE_URL: {e}")))?;
@@ -818,6 +832,15 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neon_pooled_url_becomes_direct() {
+        assert_eq!(
+            direct_url("postgresql://u:p@ep-x-123-pooler.eu-central-1.aws.neon.tech/db?sslmode=require"),
+            "postgresql://u:p@ep-x-123.eu-central-1.aws.neon.tech/db?sslmode=require"
+        );
+        assert_eq!(direct_url("postgres://localhost/db"), "postgres://localhost/db");
+    }
 
     #[test]
     fn tsquery_is_safe_and_prefixed() {

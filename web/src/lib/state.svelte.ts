@@ -1,0 +1,81 @@
+// App-wide state: who's signed in, where we are, and toasts.
+
+import { savedSession, saveSession, whenSignedOut, type Session, type User } from './api';
+
+// ------------------------------------------------------------------ session
+
+export const session = $state<{ user: User | null }>({ user: savedSession()?.user ?? null });
+
+export function signIn(s: Session, server: string) {
+  saveSession(s, server);
+  session.user = s.user;
+}
+
+export function signOut() {
+  saveSession(null);
+  session.user = null;
+}
+
+whenSignedOut(signOut);
+
+// ------------------------------------------------------------------ routing
+// Hash routes: #/inbox, #/review, #/all, #/search?q=, #/note/<id>, #/graph,
+// #/tags, #/settings, #/new, #/quick. The Android share target arrives at /share.
+
+export type Route = { name: string; param: string; query: URLSearchParams };
+
+function parse(): Route {
+  if (location.pathname === '/share') {
+    const query = new URLSearchParams(location.search);
+    return { name: 'new', param: '', query };
+  }
+  const hash = location.hash.replace(/^#\/?/, '');
+  const [path, search = ''] = hash.split('?');
+  const [name = 'inbox', ...rest] = path.split('/');
+  return { name: name || 'inbox', param: decodeURIComponent(rest.join('/')), query: new URLSearchParams(search) };
+}
+
+export const route = $state<Route>(parse());
+
+window.addEventListener('hashchange', () => Object.assign(route, parse()));
+
+export function go(hash: string) {
+  if (location.pathname === '/share') {
+    history.replaceState(null, '', '/' + hash);
+    Object.assign(route, parse());
+    return;
+  }
+  location.hash = hash;
+}
+
+// ------------------------------------------------------------------- toasts
+
+export type Toast = { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean };
+
+export const toasts = $state<Toast[]>([]);
+let nextToast = 1;
+
+export function toast(text: string, opts: { action?: Toast['action']; error?: boolean } = {}) {
+  const t: Toast = { id: nextToast++, text, ...opts };
+  toasts.push(t);
+  setTimeout(() => dismiss(t.id), opts.action ? 7000 : 3500);
+}
+
+export function dismiss(id: number) {
+  const i = toasts.findIndex((t) => t.id === id);
+  if (i >= 0) toasts.splice(i, 1);
+}
+
+export function fail(e: unknown) {
+  toast(e instanceof Error ? e.message : String(e), { error: true });
+}
+
+// ---------------------------------------------------------------- counters
+// Inbox / due counts shown in the navigation; refreshed after changes.
+
+export const counts = $state({ inbox: 0, due: 0, notes: 0, queued: 0, version: 0 });
+
+/** Ask views to reload their data. */
+export function changed() {
+  counts.version++;
+}

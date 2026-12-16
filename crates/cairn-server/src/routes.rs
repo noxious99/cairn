@@ -13,8 +13,8 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    ChangePassword, CheckUsername, Credentials, Health, ImportResult, LimitParams, NoteDto,
-    NoteInput, SearchParams, Session, SnoozeBody, UpdateNote, User, UsernameStatus,
+    ChangePassword, CheckUsername, Credentials, DeleteAccount, Health, ImportResult, LimitParams,
+    NoteDto, NoteInput, SearchParams, Session, SnoozeBody, UpdateNote, User, UsernameStatus,
 };
 use crate::auth::{self, AuthUser, LoginLimiter};
 use crate::db::Db;
@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/auth/password", post(change_password))
+        .route("/auth/delete", post(delete_account))
         .route("/stats", get(stats))
         .route("/notes", get(search).post(create))
         .route("/notes/{id}", get(get_note).patch(update).delete(trash))
@@ -186,6 +187,21 @@ async fn change_password(
         .db
         .delete_other_sessions(&auth.user.id, &auth.token_hash)
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete the account and every note in it. Needs the password.
+async fn delete_account(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<DeleteAccount>,
+) -> Result<StatusCode> {
+    let hash = state.db.password_hash(&auth.user.id).await?;
+    if !auth::verify_password(body.password, hash).await? {
+        return Err(ApiError::BadLogin);
+    }
+    state.db.delete_user(&auth.user.id).await?;
+    tracing::info!("deleted account: {}", auth.user.username);
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -54,6 +54,12 @@ pub struct ChangePassword {
     pub new: String,
 }
 
+/// `POST /api/auth/delete`
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DeleteAccount {
+    pub password: String,
+}
+
 // ---------------------------------------------------------------------- notes
 
 /// A full note, with what links to it and what it links to.

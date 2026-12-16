@@ -1,7 +1,8 @@
 //! The Cairn server. Run it on Render, or locally while developing.
 //!
-//! Environment (a `.env` file in the working directory is read too):
-//! - `DATABASE_URL`  Postgres connection string (Neon: the direct, non-pooled one)
+//! Environment (`DATABASE_URL` can also come from a `.env` file in the working folder):
+//! - `DATABASE_URL`  Postgres connection string (Neon: the direct, non-pooled one;
+//!                   `DATABASE_URI` works too)
 //! - `PORT`          port to listen on (Render sets this; default 8080)
 //! - `HOST`          address to bind (default 0.0.0.0; use 127.0.0.1 for local-only)
 //! - `CAIRN_SIGNUP`  `closed` to stop new accounts being created
@@ -11,7 +12,6 @@ use cairn_server::{AppState, ServerConfig};
 
 #[tokio::main]
 async fn main() {
-    let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -26,7 +26,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), String> {
-    let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set")?;
+    let url = cairn_server::database_url().ok_or("DATABASE_URL is not set")?;
     let port: u16 = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())

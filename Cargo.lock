@@ -308,7 +308,6 @@ dependencies = [
  "blake3",
  "cairn-core",
  "chrono",
- "dotenvy",
  "getrandom 0.4.4",
  "mime_guess",
  "rust-embed",
