@@ -1,6 +1,7 @@
 // App-wide state: who's signed in, where we are, and toasts.
 
 import { savedSession, saveSession, whenSignedOut, type Session, type User } from './api';
+import { forgetTags } from './tags';
 
 // ------------------------------------------------------------------ session
 
@@ -78,4 +79,5 @@ export const counts = $state({ inbox: 0, due: 0, notes: 0, queued: 0, version: 0
 /** Ask views to reload their data. */
 export function changed() {
   counts.version++;
+  forgetTags();
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   // Markdown editor (CodeMirror 6), styled from the app's colour tokens.
+  import { autocompletion, completionKeymap, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -8,6 +9,7 @@
   import { EditorView, keymap, placeholder as placeholderExt } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
   import { untrack } from 'svelte';
+  import { TAG_CHARS, knownTags, tagAtCaret } from './tags';
 
   let {
     value = $bindable(''),
@@ -45,7 +47,27 @@
       background: 'color-mix(in srgb, var(--accent) 28%, transparent) !important',
     },
     '.cm-placeholder': { color: 'var(--muted)' },
+    '.cm-tooltip': { background: 'var(--surface)', border: '1px solid var(--rule)', borderRadius: 'var(--radius)' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--font)', fontSize: '0.875rem', maxHeight: '14rem' },
+    '.cm-tooltip-autocomplete > ul > li': { padding: '0.2rem 0.6rem' },
+    '.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: 'var(--ink)', color: 'var(--page)' },
+    '.cm-completionLabel::before': { content: '"#"' },
+    '.cm-completionDetail': { marginLeft: '0.75rem', fontStyle: 'normal', opacity: '0.7' },
   });
+
+  /** Suggest existing tags after `#`. */
+  async function tagCompletions(ctx: CompletionContext): Promise<CompletionResult | null> {
+    const line = ctx.state.doc.lineAt(ctx.pos);
+    const at = tagAtCaret(line.text, ctx.pos - line.from);
+    if (!at) return null;
+    const tags = await knownTags();
+    if (!tags.length) return null;
+    return {
+      from: line.from + at.start + 1,
+      options: tags.map((t, i) => ({ label: t.tag, detail: String(t.count), boost: -i / tags.length })),
+      validFor: TAG_CHARS,
+    };
+  }
 
   let view: EditorView | undefined;
 
@@ -57,7 +79,8 @@
         doc,
         extensions: [
           history(),
-          keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+          autocompletion({ override: [tagCompletions], icons: false, activateOnTyping: true }),
+          keymap.of([...completionKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
           markdown({ base: markdownLanguage, codeLanguages: languages }),
           syntaxHighlighting(style),
           EditorView.lineWrapping,
