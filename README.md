@@ -115,7 +115,7 @@ Open your server's address in a browser.
 
 ### Desktop app
 
-Install it from `Cairn_0.1.0_x64-setup.exe` (see [Build the desktop installer](#build-the-desktop-installer)). The first time, Windows may warn about an unknown publisher, because the installer isn't signed: choose **More info → Run anyway**.
+Install it from `Cairn_<version>_x64-setup.exe` (see [Build the desktop installer](#build-the-desktop-installer)). The first time, Windows may warn about an unknown publisher, because the installer isn't signed: choose **More info → Run anyway**.
 
 - Sign in with your server's address and your username.
 - Press **`Ctrl+Shift+Space` anywhere** to open a small capture window. It's filled in with whatever is on your clipboard, already selected, so you can save it with `Ctrl+Enter` or just start typing to replace it. Typing `#` suggests your tags. The title of the window you were in is saved with the note. `Esc` closes it.
