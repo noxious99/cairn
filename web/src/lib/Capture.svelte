@@ -11,6 +11,8 @@
     url: initialUrl = '',
     title: initialTitle = '',
     source = undefined,
+    sourceTitle = '',
+    selectText = false,
     compact = false,
     autofocus = false,
     onsaved,
@@ -20,6 +22,10 @@
     url?: string;
     title?: string;
     source?: 'phone' | 'web' | 'manual';
+    /** Page or window the note was captured from. */
+    sourceTitle?: string;
+    /** Select the pre-filled text, so typing replaces it. */
+    selectText?: boolean;
     compact?: boolean;
     autofocus?: boolean;
     onsaved?: (note: NoteDto | 'queued') => void;
@@ -47,6 +53,7 @@
 
   $effect(() => {
     if (autofocus) box.focus();
+    if (selectText) box.select();
   });
 
   function grow() {
@@ -65,7 +72,7 @@
         kind,
         url: url.trim() || undefined,
         source: source ?? (inDesktopApp ? 'manual' : /Android|iPhone/.test(navigator.userAgent) ? 'phone' : 'manual'),
-        source_title: initialTitle || undefined,
+        source_title: sourceTitle || initialTitle || undefined,
       });
       if (result === 'queued') {
         toast('Saved on this device. It will be sent when the server answers.');

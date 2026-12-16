@@ -836,10 +836,15 @@ mod tests {
     #[test]
     fn neon_pooled_url_becomes_direct() {
         assert_eq!(
-            direct_url("postgresql://u:p@ep-x-123-pooler.eu-central-1.aws.neon.tech/db?sslmode=require"),
+            direct_url(
+                "postgresql://u:p@ep-x-123-pooler.eu-central-1.aws.neon.tech/db?sslmode=require"
+            ),
             "postgresql://u:p@ep-x-123.eu-central-1.aws.neon.tech/db?sslmode=require"
         );
-        assert_eq!(direct_url("postgres://localhost/db"), "postgres://localhost/db");
+        assert_eq!(
+            direct_url("postgres://localhost/db"),
+            "postgres://localhost/db"
+        );
     }
 
     #[test]

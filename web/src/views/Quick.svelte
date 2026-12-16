@@ -21,7 +21,7 @@
 {#key key + text + from}
   <main class="quick">
     {#if from}<p class="from small muted">From {from}</p>{/if}
-    <Capture {text} title="" autofocus compact source="manual" onsaved={hide} oncancel={hide} />
+    <Capture {text} sourceTitle={from} selectText autofocus compact source="manual" onsaved={hide} oncancel={hide} />
   </main>
 {/key}
 

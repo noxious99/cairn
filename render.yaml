@@ -1,0 +1,15 @@
+# Render Blueprint: New > Blueprint, pick this repo. Then set DATABASE_URL
+# (your Neon connection string) in the service's Environment tab.
+services:
+  - type: web
+    name: cairn
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      # Set to "closed" once everyone who should have an account has one.
+      - key: CAIRN_SIGNUP
+        value: open

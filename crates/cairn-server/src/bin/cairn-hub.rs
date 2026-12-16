@@ -2,7 +2,7 @@
 //!
 //! Environment (`DATABASE_URL` can also come from a `.env` file in the working folder):
 //! - `DATABASE_URL`  Postgres connection string (Neon: the direct, non-pooled one;
-//!                   `DATABASE_URI` works too)
+//!   `DATABASE_URI` works too)
 //! - `PORT`          port to listen on (Render sets this; default 8080)
 //! - `HOST`          address to bind (default 0.0.0.0; use 127.0.0.1 for local-only)
 //! - `CAIRN_SIGNUP`  `closed` to stop new accounts being created
