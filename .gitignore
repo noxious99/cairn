@@ -1,3 +1,19 @@
-/target
+# Build output
+/target/
+/web/dist/
+/apps/desktop/gen/
+
+# Dependencies
+node_modules/
+
+# Secrets: keep .env.example, never the real thing
 .env
-/apps/desktop/gen
+.env.*
+!.env.example
+
+# Logs, editor and OS files
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
