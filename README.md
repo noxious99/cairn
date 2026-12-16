@@ -22,8 +22,8 @@ Cairn is one place for all of it, built around four ideas.
 
 1. **Capture in one step from wherever you are.** A global hotkey on the desktop, a right-click in the browser, `tn add` in the terminal, the share menu on Android. If saving to Cairn is slower than pasting into Keep, it has failed.
 2. **Context is saved for you.** The page URL and title, the git repo and branch, the window you were in, and when. You never type it.
-3. **Organise later, not now.** Everything lands in an **Inbox**. When you have a minute, keep it, finish it or archive it.
-4. **Connections instead of folders.** Notes link with `[[Note title]]`, share `#tags`, and are joined by the sites and repos they came from. The graph view shows it all.
+3. **Organise later, not now.** Everything lands in an **Inbox**. When you have a minute, keep it, finish it, archive it or delete it. Deleted notes wait in the **Trash** for 30 days, so nothing is lost by accident.
+4. **Connections instead of folders.** Notes link with `[[Note title]]`, share `#tags` (Cairn suggests the ones you already use as you type), and are joined by the sites and repos they came from. The graph view shows it all.
 
 And one more: **notes come back.** A new note returns for review after 3 days. Snooze it and it returns after 7, then 21, then 60. Mark it done or archive it and it stops.
 
@@ -118,8 +118,10 @@ Open your server's address in a browser.
 Install it from `Cairn_0.1.0_x64-setup.exe` (see [Build the desktop installer](#build-the-desktop-installer)). The first time, Windows may warn about an unknown publisher, because the installer isn't signed: choose **More info → Run anyway**.
 
 - Sign in with your server's address and your username.
-- Press **`Ctrl+Shift+Space` anywhere** to open a small capture window. It's filled in with whatever is on your clipboard, already selected, so you can save it with `Ctrl+Enter` or just start typing to replace it. The title of the window you were in is saved with the note. `Esc` closes it.
+- Press **`Ctrl+Shift+Space` anywhere** to open a small capture window. It's filled in with whatever is on your clipboard, already selected, so you can save it with `Ctrl+Enter` or just start typing to replace it. Typing `#` suggests your tags. The title of the window you were in is saved with the note. `Esc` closes it.
+- The main window is the full app, the same as on the web: inbox, search, notes, review, graph, trash and settings.
 - Closing the main window keeps Cairn running in the tray, so the hotkey keeps working. Click the tray icon to open it again; quit from the tray menu.
+- The desktop app carries the version of the app it was built with. When the web app gets new features, build and install a new installer to get them on the desktop.
 
 ### Browser extension
 
