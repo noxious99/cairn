@@ -2,7 +2,7 @@
 
 use anstream::println;
 use anstyle::{AnsiColor, Style};
-use cairn_core::index::{HIGHLIGHT_END, HIGHLIGHT_START};
+use cairn_core::model::{HIGHLIGHT_END, HIGHLIGHT_START};
 use cairn_core::{Hit, Kind};
 use chrono::{DateTime, Utc};
 

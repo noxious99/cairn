@@ -11,9 +11,14 @@ path = "src/main.rs"
 
 [dependencies]
 cairn-core.workspace = true
+cairn-server = { path = "../cairn-server" }
 anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
+dirs.workspace = true
+reqwest.workspace = true
+rpassword.workspace = true
+serde.workspace = true
 serde_json.workspace = true

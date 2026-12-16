@@ -12,9 +12,6 @@ pub enum Error {
     #[error("invalid frontmatter: {0}")]
     Yaml(#[from] serde_yaml_ng::Error),
 
-    #[error("index error: {0}")]
-    Db(#[from] rusqlite::Error),
-
     #[error("no note matches '{0}'")]
     NotFound(String),
 

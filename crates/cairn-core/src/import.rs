@@ -1,7 +1,7 @@
 //! Bringing in notes from elsewhere: Google Keep (a Takeout export) and stray
 //! `note.md` / `todo.md` files scattered across repos.
 //!
-//! Both produce [`Candidate`]s; `Notebook::import` writes the ones not imported before
+//! Both produce [`Candidate`]s; the server stores the ones not imported before
 //! (each candidate has a stable `key`, stored in the note's `imported` field).
 
 use std::fs;

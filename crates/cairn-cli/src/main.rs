@@ -1,26 +1,31 @@
-//! `tn`: capture and find notes from the terminal.
+//! `tn` ("take note"): capture and find notes from the terminal.
+//! Talks to your Cairn server; run `tn login` first.
 
+mod client;
 mod editor;
 mod output;
 
 use std::fs;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 
 use anstream::{eprintln, println};
 use anyhow::{Context, Result, bail};
-use cairn_core::{Hit, Kind, NewNote, Note, Notebook, Order, Query, Source, SourceType, Status};
+use cairn_core::import::Candidate;
+use cairn_core::{Hit, Kind, Note, NotePatch, SourceType, Stats, Status, TagCount};
+use cairn_server::api::{
+    ChangePassword, CheckUsername, Credentials, ImportResult, NoteDto, NoteInput, Session,
+    SnoozeBody, UpdateNote, User, UsernameStatus,
+};
 use clap::{Args, Parser, Subcommand};
+
+use client::{Api, Config, encode};
 
 #[derive(Parser)]
 #[command(name = "tn", version, about = "Cairn: capture, link and find notes")]
 struct Cli {
-    /// Vault folder [default: ~/cairn]
-    #[arg(long, env = "CAIRN_VAULT", global = true)]
-    vault: Option<PathBuf>,
-
     /// Print JSON instead of text
     #[arg(long, global = true)]
     json: bool,
@@ -31,6 +36,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Sign in, or create an account
+    Login {
+        /// Server address, e.g. https://cairn.onrender.com
+        #[arg(long)]
+        server: Option<String>,
+    },
+    /// Sign out on this computer
+    Logout,
+    /// Change your password
+    Passwd,
     /// Save a new note (text, "-" for stdin, or nothing to open your editor)
     #[command(visible_alias = "a")]
     Add(AddArgs),
@@ -52,14 +67,14 @@ enum Command {
     },
     /// Print a note
     Show { id: String },
-    /// Open a note in your editor
+    /// Edit a note in your editor
     #[command(visible_alias = "edit")]
     Open { id: String },
     /// Change a note's status, priority, kind, title or tags
     Set(SetArgs),
     /// Mark a note as done
     Done { id: String },
-    /// Move a note to the trash (.cairn/trash)
+    /// Move a note to the trash (kept 30 days)
     Rm { id: String },
     /// Go through notes due for review: done, snooze, keep, archive or open
     Review {
@@ -71,12 +86,13 @@ enum Command {
     /// Bring in notes from Google Keep or stray note files (dry run unless --apply)
     #[command(subcommand)]
     Import(ImportSource),
+    /// Save every note as a Markdown file in a folder
+    Export { dir: PathBuf },
     /// List tags and how many notes use them
     Tags,
-    /// Rebuild the search index from the files
-    Reindex,
-    /// Show where the vault is and how many notes it has
-    Where,
+    /// Show the server, who you're signed in as, and your note counts
+    #[command(visible_alias = "where")]
+    Status,
 }
 
 const QUERY_HELP: &str = "\
@@ -86,9 +102,10 @@ Query syntax:
   -word                exclude
   kind:fix             note | snippet | idea | fix | todo
   is:inbox             inbox | active | done | archived (archived hidden otherwise)
+  is:due               due for review
   #rust  tag:rust      tag
   repo:my-project      captured inside that git repo
-  from:claude          manual | terminal | web | claude | phone, or a domain like from:docs.rs
+  from:claude          manual | terminal | web | claude | phone | import, or a domain like from:docs.rs
   p:2                  priority 2 or higher
   after:2026-11-01  before:2026-12-01";
 
@@ -117,26 +134,6 @@ struct AddArgs {
     /// Don't record the current git repo and branch
     #[arg(long)]
     no_context: bool,
-    /// Open the note in your editor after saving
-    #[arg(short, long)]
-    edit: bool,
-}
-
-#[derive(Subcommand)]
-enum ImportSource {
-    /// Google Keep, from a Google Takeout export (the Takeout or Keep folder, unzipped)
-    Keep {
-        path: PathBuf,
-        /// Actually import (otherwise just show what would be imported)
-        #[arg(long)]
-        apply: bool,
-    },
-    /// Stray note.md / notes.md / todo.md / ideas.md files under a folder, e.g. F:\
-    Scan {
-        root: PathBuf,
-        #[arg(long)]
-        apply: bool,
-    },
 }
 
 #[derive(Args)]
@@ -173,6 +170,23 @@ struct SetArgs {
     url: Option<String>,
 }
 
+#[derive(Subcommand)]
+enum ImportSource {
+    /// Google Keep, from a Google Takeout export (the Takeout or Keep folder, unzipped)
+    Keep {
+        path: PathBuf,
+        /// Actually import (otherwise just show what would be imported)
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Stray note.md / notes.md / todo.md / ideas.md files under a folder, e.g. F:\
+    Scan {
+        root: PathBuf,
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
 /// clap value parser for the core's string enums.
 fn parse<T: FromStr<Err = cairn_core::Error>>(s: &str) -> Result<T, String> {
     s.parse().map_err(|e: cairn_core::Error| e.to_string())
@@ -191,49 +205,54 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let root = cli
-        .vault
-        .clone()
-        .unwrap_or_else(cairn_core::vault::Vault::default_root);
-    let (mut nb, report) = Notebook::open(&root)
-        .with_context(|| format!("could not open vault at {}", root.display()))?;
-    for (path, err) in &report.errors {
-        eprintln!("warning: skipped {path}: {err}");
-    }
-    if report.adopted > 0 && !cli.json {
-        output::dim(&format!(
-            "adopted {} file(s) without frontmatter",
-            report.adopted
-        ));
-    }
     let json = cli.json;
+    let mut config = Config::load()?;
+    match cli.command {
+        Command::Login { server } => return login(&mut config, server),
+        Command::Logout => return logout(&mut config),
+        _ => {}
+    }
+
+    let api = Api::from_config(&config)?;
+    if let Ok(sent) = client::flush_queue(&api)
+        && sent > 0
+        && !json
+    {
+        output::dim(&format!("sent {sent} queued note(s)"));
+    }
 
     match cli.command {
-        Command::Add(args) => add(&mut nb, args, json),
+        Command::Login { .. } | Command::Logout => unreachable!(),
+        Command::Passwd => passwd(&api),
+        Command::Add(args) => add(&api, args, json),
         Command::Find { query, limit } => {
-            let q = Query::parse(&query.join(" "))?;
-            let hits = nb.search(&q, Order::Score, limit)?;
+            let hits: Vec<Hit> = api.get(&format!(
+                "/api/notes?order=score&limit={limit}&q={}",
+                encode(&query.join(" "))
+            ))?;
             print_hits(&hits, json, true)
         }
         Command::List(args) => {
-            let q = Query {
-                status: args.status,
-                kind: args.kind,
-                tags: args
-                    .tag
-                    .map(|t| cairn_core::links::normalize_tag(&t))
-                    .into_iter()
-                    .collect(),
-                ..Query::default()
-            };
-            print_hits(&nb.search(&q, Order::Recent, args.limit)?, json, false)
+            let mut q = Vec::new();
+            if let Some(s) = args.status {
+                q.push(format!("is:{s}"));
+            }
+            if let Some(k) = args.kind {
+                q.push(format!("kind:{k}"));
+            }
+            if let Some(t) = args.tag {
+                q.push(format!("tag:{t}"));
+            }
+            let hits: Vec<Hit> = api.get(&format!(
+                "/api/notes?order=recent&limit={}&q={}",
+                args.limit,
+                encode(&q.join(" "))
+            ))?;
+            print_hits(&hits, json, false)
         }
         Command::Inbox { limit } => {
-            let q = Query {
-                status: Some(Status::Inbox),
-                ..Query::default()
-            };
-            let hits = nb.search(&q, Order::Recent, limit)?;
+            let hits: Vec<Hit> =
+                api.get(&format!("/api/notes?order=recent&limit={limit}&q=is:inbox"))?;
             if hits.is_empty() && !json {
                 output::dim("inbox is empty");
                 return Ok(());
@@ -241,94 +260,72 @@ fn run(cli: Cli) -> Result<()> {
             print_hits(&hits, json, false)
         }
         Command::Show { id } => {
-            let id = nb.resolve(&id)?;
-            let path = nb.path_of(&id)?;
-            nb.record_open(&id)?;
+            let note = resolve(&api, &id)?;
+            api.post::<_, Option<()>>(&format!("/api/notes/{}/open", note.id), &())?;
             if json {
-                print_note_json(&nb.get(&id)?, &path)
-            } else {
-                output::note_file(&fs::read_to_string(&path)?);
-                Ok(())
+                println!("{}", serde_json::to_string_pretty(&note)?);
+                return Ok(());
             }
-        }
-        Command::Open { id } => {
-            let id = nb.resolve(&id)?;
-            let path = nb.path_of(&id)?;
-            nb.record_open(&id)?;
-            editor::edit(&path)?;
-            if nb.refresh()?.indexed > 0 {
-                let note = nb.get(&id)?;
-                output::saved("updated", &note.short_id(), &note.meta.title);
+            let backlinks = note.backlinks.clone();
+            output::note_file(&note.into_note().to_markdown()?);
+            if !backlinks.is_empty() {
+                println!();
+                output::dim("linked from:");
+                for b in backlinks {
+                    output::dim(&format!(
+                        "  {}  {}",
+                        cairn_core::note::short_id(&b.id),
+                        b.title
+                    ));
+                }
             }
             Ok(())
         }
-        Command::Set(args) => set(&mut nb, args, json),
+        Command::Open { id } => open(&api, &id, json),
+        Command::Set(args) => set(&api, args, json),
         Command::Done { id } => {
-            let id = nb.resolve(&id)?;
-            let note = nb.update(&id, |n| n.set_status(Status::Done))?;
-            finish(&nb, &note, "done", json)
+            let note = resolve(&api, &id)?;
+            let note = patch(
+                &api,
+                &note,
+                NotePatch {
+                    status: Some(Status::Done),
+                    ..NotePatch::default()
+                },
+            )?;
+            finish(&note, "done", json)
         }
         Command::Rm { id } => {
-            let id = nb.resolve(&id)?;
-            let note = nb.get(&id)?;
-            let dest = nb.trash(&id)?;
+            let note = resolve(&api, &id)?;
+            api.delete(&format!("/api/notes/{}", note.id))?;
             if json {
-                println!("{}", serde_json::json!({ "id": id, "trashed_to": dest }));
+                println!("{}", serde_json::json!({ "id": note.id, "trashed": true }));
             } else {
-                output::saved("trashed", &note.short_id(), &note.meta.title);
+                output::saved("trashed", &note.short_id, &note.meta.title);
             }
             Ok(())
         }
-        Command::Reindex => {
-            let r = nb.reindex()?;
-            for (path, err) in &r.errors {
-                eprintln!("warning: skipped {path}: {err}");
-            }
-            println!(
-                "indexed {} notes ({} adopted, {} errors)",
-                r.indexed,
-                r.adopted,
-                r.errors.len()
-            );
-            Ok(())
-        }
-        Command::Where => {
-            let stats = nb.stats()?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({ "vault": nb.root(), "notes": stats.notes, "inbox": stats.inbox, "due": stats.due })
-                );
-            } else {
-                println!("vault  {}", nb.root().display());
-                println!(
-                    "notes  {} ({} in inbox, {} due for review)",
-                    stats.notes, stats.inbox, stats.due
-                );
-            }
-            Ok(())
-        }
-        Command::Review { limit } => review(&mut nb, limit, json),
+        Command::Review { limit } => review(&api, limit, json),
         Command::Snooze { id, days } => {
-            let id = nb.resolve(&id)?;
-            let note = nb.snooze(&id, days)?;
-            let verb = format!(
-                "until {}",
-                note.meta
-                    .resurface
-                    .map(|d| d.to_string())
-                    .unwrap_or_default()
-            );
+            let note = resolve(&api, &id)?;
+            let note: NoteDto = api.post(
+                &format!("/api/notes/{}/snooze", note.id),
+                &SnoozeBody { days },
+            )?;
             if json {
-                return print_note_json(&note, &nb.path_of(&id)?);
+                println!("{}", serde_json::to_string_pretty(&note)?);
+                return Ok(());
             }
-            output::saved("snoozed", &note.short_id(), &note.meta.title);
-            output::dim(&format!("         {verb}"));
+            output::saved("snoozed", &note.short_id, &note.meta.title);
+            if let Some(d) = note.meta.resurface {
+                output::dim(&format!("         until {d}"));
+            }
             Ok(())
         }
-        Command::Import(source) => import(&mut nb, source, json),
+        Command::Import(source) => import(&api, source, json),
+        Command::Export { dir } => export(&api, &dir, json),
         Command::Tags => {
-            let tags = nb.tags()?;
+            let tags: Vec<TagCount> = api.get("/api/tags")?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&tags)?);
             } else if tags.is_empty() {
@@ -340,10 +337,182 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Status => {
+            let user: User = api.get("/api/auth/me")?;
+            let stats: Stats = api.get("/api/stats")?;
+            let queued = client::queued()?.len();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "server": api.base, "user": user, "stats": stats, "queued": queued })
+                );
+            } else {
+                println!("server  {}", api.base);
+                println!("user    {}", user.username);
+                println!(
+                    "notes   {} ({} in inbox, {} due for review)",
+                    stats.notes, stats.inbox, stats.due
+                );
+                if queued > 0 {
+                    println!("queued  {queued} not sent yet");
+                }
+            }
+            Ok(())
+        }
     }
 }
 
-fn add(nb: &mut Notebook, args: AddArgs, json: bool) -> Result<()> {
+// --------------------------------------------------------------------- account
+
+fn prompt(text: &str) -> Result<String> {
+    anstream::print!("{text}");
+    anstream::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+fn device_name() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "computer".into());
+    format!("tn on {host}")
+}
+
+fn login(config: &mut Config, server: Option<String>) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        bail!("`tn login` needs a terminal");
+    }
+    let default_server = server
+        .clone()
+        .or(config.server.clone())
+        .unwrap_or_else(|| "http://127.0.0.1:8080".into());
+    let server = match server {
+        Some(s) => s,
+        None => {
+            let answer = prompt(&format!("Server [{default_server}]: "))?;
+            if answer.is_empty() {
+                default_server
+            } else {
+                answer
+            }
+        }
+    };
+    let api = Api::new(&server, None)?;
+
+    let username = loop {
+        let name = prompt("Username: ")?;
+        let status: UsernameStatus = api.post(
+            "/api/auth/check",
+            &CheckUsername {
+                username: name.clone(),
+            },
+        )?;
+        if !status.valid {
+            println!("Usernames are 3-32 characters: a-z, 0-9, '.', '_' or '-'.");
+            continue;
+        }
+        if status.exists {
+            println!("Welcome back, {}.", name.to_lowercase());
+            break (name, false);
+        }
+        if !status.signup_open {
+            println!("There's no account '{name}', and this server isn't taking new ones.");
+            continue;
+        }
+        let answer = prompt(&format!(
+            "There's no account '{}'. Create it? [Y/n] ",
+            name.to_lowercase()
+        ))?;
+        if answer.is_empty() || answer.eq_ignore_ascii_case("y") {
+            break (name, true);
+        }
+    };
+
+    let (name, create) = username;
+    let session: Session = if create {
+        let password = loop {
+            let p = rpassword::prompt_password("Choose a password (8+ characters): ")?;
+            if p.chars().count() < cairn_server::auth::MIN_PASSWORD {
+                println!("Too short.");
+                continue;
+            }
+            if rpassword::prompt_password("Type it again: ")? != p {
+                println!("They don't match.");
+                continue;
+            }
+            break p;
+        };
+        api.post(
+            "/api/auth/register",
+            &Credentials {
+                username: name,
+                password,
+                device: Some(device_name()),
+            },
+        )?
+    } else {
+        let password = rpassword::prompt_password("Password: ")?;
+        api.post(
+            "/api/auth/login",
+            &Credentials {
+                username: name,
+                password,
+                device: Some(device_name()),
+            },
+        )?
+    };
+
+    config.server = Some(api.base.clone());
+    config.token = Some(session.token);
+    config.username = Some(session.user.username.clone());
+    config.save()?;
+    output::saved(
+        if create { "created" } else { "signed in" },
+        "",
+        &format!("as {} on {}", session.user.username, api.base),
+    );
+    Ok(())
+}
+
+fn logout(config: &mut Config) -> Result<()> {
+    if let Ok(api) = Api::from_config(config) {
+        let _ = api.post::<_, Option<()>>("/api/auth/logout", &());
+    }
+    config.token = None;
+    config.save()?;
+    println!("signed out");
+    Ok(())
+}
+
+fn passwd(api: &Api) -> Result<()> {
+    let current = rpassword::prompt_password("Current password: ")?;
+    let new = rpassword::prompt_password("New password (8+ characters): ")?;
+    if rpassword::prompt_password("Type it again: ")? != new {
+        bail!("they don't match");
+    }
+    api.post::<_, Option<()>>("/api/auth/password", &ChangePassword { current, new })?;
+    println!("password changed; other devices were signed out");
+    Ok(())
+}
+
+// ----------------------------------------------------------------------- notes
+
+fn resolve(api: &Api, id: &str) -> Result<NoteDto> {
+    api.get(&format!("/api/resolve/{}", encode(id.trim())))
+}
+
+fn patch(api: &Api, note: &NoteDto, patch: NotePatch) -> Result<NoteDto> {
+    api.patch(
+        &format!("/api/notes/{}", note.id),
+        &UpdateNote {
+            patch,
+            version: Some(note.version),
+        },
+    )
+}
+
+fn add(api: &Api, args: AddArgs, json: bool) -> Result<()> {
     let stdin = std::io::stdin();
     let body = if args.text == ["-"] || (args.text.is_empty() && !stdin.is_terminal()) {
         let mut buf = String::new();
@@ -353,7 +522,7 @@ fn add(nb: &mut Notebook, args: AddArgs, json: bool) -> Result<()> {
             .context("reading stdin")?;
         buf
     } else if args.text.is_empty() {
-        write_in_editor(nb)?
+        write_in_editor()?
     } else {
         args.text.join(" ")
     };
@@ -361,47 +530,43 @@ fn add(nb: &mut Notebook, args: AddArgs, json: bool) -> Result<()> {
         bail!("nothing to save: the note is empty");
     }
 
-    let mut source = Source {
-        kind: args.from,
-        url: args.url.clone(),
-        ..Source::default()
+    let mut input = NoteInput {
+        body,
+        title: args.title,
+        kind: args.kind,
+        priority: args.priority,
+        tags: args.tag,
+        url: args.url,
+        source: Some(args.from),
+        ..NoteInput::default()
     };
     if !args.no_context
         && let Some(git) = std::env::current_dir()
             .ok()
             .and_then(|d| cairn_core::context::git_context(&d))
     {
-        source.repo = Some(git.repo);
-        source.branch = git.branch;
+        input.repo = Some(git.repo);
+        input.branch = git.branch;
     }
-    let kind = args.kind.unwrap_or(if args.url.is_some() {
-        Kind::Snippet
-    } else {
-        Kind::Note
-    });
-    let note = nb.add(NewNote {
-        body,
-        title: args.title,
-        kind,
-        priority: args.priority.unwrap_or(0),
-        tags: args.tag,
-        source,
-        ..NewNote::default()
-    })?;
 
-    let note = if args.edit {
-        editor::edit(&nb.path_of(&note.meta.id)?)?;
-        nb.refresh()?;
-        nb.get(&note.meta.id)?
-    } else {
-        note
-    };
-    finish(nb, &note, "saved", json)
+    match api.create_quick::<NoteDto>(&input) {
+        Ok(note) => finish(&note, "saved", json),
+        Err(e) if e.to_string().starts_with("can't reach") || e.to_string().contains("in time") => {
+            client::enqueue(&input)?;
+            if json {
+                println!("{}", serde_json::json!({ "queued": true }));
+            } else {
+                output::saved("queued", "", "server unreachable; it'll be sent next time");
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Write a new note in the editor, using a draft file that survives if something fails.
-fn write_in_editor(nb: &Notebook) -> Result<String> {
-    let draft = nb.meta_dir().join("draft.md");
+fn write_in_editor() -> Result<String> {
+    let draft = client::config_dir()?.join("draft.md");
     if !draft.exists() {
         fs::write(&draft, "")?;
     }
@@ -411,7 +576,40 @@ fn write_in_editor(nb: &Notebook) -> Result<String> {
     Ok(text)
 }
 
-fn set(nb: &mut Notebook, args: SetArgs, json: bool) -> Result<()> {
+/// Edit the whole note (frontmatter and body) as a Markdown file.
+fn open(api: &Api, id: &str, json: bool) -> Result<()> {
+    let note = resolve(api, id)?;
+    let _ = api.post::<_, Option<()>>(&format!("/api/notes/{}/open", note.id), &());
+    let path = client::config_dir()?.join(format!("edit-{}.md", note.short_id));
+    let original = note.clone().into_note().to_markdown()?;
+    fs::write(&path, &original)?;
+    editor::edit(&path)?;
+    let edited = fs::read_to_string(&path)?;
+    if edited == original {
+        fs::remove_file(&path)?;
+        output::dim("no changes");
+        return Ok(());
+    }
+    let parsed = Note::parse(&edited).context("couldn't read the edited note")?;
+    let changes = NotePatch {
+        title: Some(parsed.meta.title),
+        body: Some(parsed.body),
+        kind: Some(parsed.meta.kind),
+        status: Some(parsed.meta.status),
+        priority: Some(parsed.meta.priority),
+        tags: Some(parsed.meta.tags),
+        url: Some(parsed.meta.source.url.unwrap_or_default()),
+    };
+    match patch(api, &note, changes) {
+        Ok(updated) => {
+            fs::remove_file(&path)?;
+            finish(&updated, "updated", json)
+        }
+        Err(e) => Err(e.context(format!("your edit is saved in {}", path.display()))),
+    }
+}
+
+fn set(api: &Api, args: SetArgs, json: bool) -> Result<()> {
     let nothing = args.status.is_none()
         && args.priority.is_none()
         && args.kind.is_none()
@@ -422,58 +620,47 @@ fn set(nb: &mut Notebook, args: SetArgs, json: bool) -> Result<()> {
     if nothing {
         bail!("nothing to change (see `tn set --help`)");
     }
-    let id = nb.resolve(&args.id)?;
-    let note = nb.update(&id, |n| {
-        if let Some(s) = args.status {
-            n.set_status(s);
-        }
-        let m = &mut n.meta;
-        if let Some(p) = args.priority {
-            m.priority = p;
-        }
-        if let Some(k) = args.kind {
-            m.kind = k;
-        }
-        if let Some(t) = args.title {
-            m.title = t;
-        }
-        if let Some(u) = args.url {
-            m.source.url = Some(u);
-        }
-        for t in args.tag.iter().map(|t| cairn_core::links::normalize_tag(t)) {
-            if !t.is_empty() && !m.tags.contains(&t) {
-                m.tags.push(t);
-            }
-        }
+    let note = resolve(api, &args.id)?;
+    let tags = if args.tag.is_empty() && args.untag.is_empty() {
+        None
+    } else {
         let remove: Vec<String> = args
             .untag
             .iter()
             .map(|t| cairn_core::links::normalize_tag(t))
             .collect();
-        m.tags.retain(|t| !remove.contains(t));
-    })?;
-    finish(nb, &note, "updated", json)
+        let mut tags: Vec<String> = note
+            .meta
+            .tags
+            .iter()
+            .filter(|t| !remove.contains(t))
+            .cloned()
+            .collect();
+        tags.extend(args.tag);
+        Some(tags)
+    };
+    let updated = patch(
+        api,
+        &note,
+        NotePatch {
+            title: args.title,
+            kind: args.kind,
+            status: args.status,
+            priority: args.priority,
+            tags,
+            url: args.url,
+            body: None,
+        },
+    )?;
+    finish(&updated, "updated", json)
 }
 
-fn finish(nb: &Notebook, note: &Note, verb: &str, json: bool) -> Result<()> {
-    let path = nb.path_of(&note.meta.id)?;
+fn finish(note: &NoteDto, verb: &str, json: bool) -> Result<()> {
     if json {
-        return print_note_json(note, &path);
+        println!("{}", serde_json::to_string_pretty(note)?);
+    } else {
+        output::saved(verb, &note.short_id, &note.meta.title);
     }
-    output::saved(verb, &note.short_id(), &note.meta.title);
-    output::dim(&format!("         {}", path.display()));
-    Ok(())
-}
-
-fn print_note_json(note: &Note, path: &std::path::Path) -> Result<()> {
-    let value = serde_json::json!({
-        "id": note.meta.id,
-        "short_id": note.short_id(),
-        "path": path,
-        "meta": note.meta,
-        "body": note.body,
-    });
-    println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
 
@@ -495,8 +682,8 @@ fn print_hits(hits: &[Hit], json: bool, with_snippets: bool) -> Result<()> {
 }
 
 /// Walk through due notes one at a time. Without a terminal, just list them.
-fn review(nb: &mut Notebook, limit: usize, json: bool) -> Result<()> {
-    let due = nb.due(limit)?;
+fn review(api: &Api, limit: usize, json: bool) -> Result<()> {
+    let due: Vec<Hit> = api.get(&format!("/api/review?limit={limit}"))?;
     if json || !std::io::stdin().is_terminal() {
         return print_hits(&due, json, false);
     }
@@ -509,7 +696,7 @@ fn review(nb: &mut Notebook, limit: usize, json: bool) -> Result<()> {
         println!();
         output::dim(&format!("{}/{}", i + 1, total));
         output::hit_line(&hit);
-        let note = nb.get(&hit.id)?;
+        let mut note: NoteDto = api.get(&format!("/api/notes/{}", hit.id))?;
         let stale_days = (chrono::Utc::now() - hit.updated).num_days();
         if hit.status == Status::Inbox && stale_days >= cairn_core::review::STALE_DAYS {
             output::dim(&format!(
@@ -525,15 +712,28 @@ fn review(nb: &mut Notebook, limit: usize, json: bool) -> Result<()> {
 
         loop {
             let answer =
-                prompt("[d]one  [s]nooze  [k]eep  [a]rchive  [o]pen  [enter] skip  [q]uit > ")?;
-            let id = hit.id.as_str();
+                prompt("[d]one  [s]nooze  [k]eep  [a]rchive  [o]pen  [enter] skip  [q]uit > ")?
+                    .to_lowercase();
+            let set_status = |note: &NoteDto, status| {
+                patch(
+                    api,
+                    note,
+                    NotePatch {
+                        status: Some(status),
+                        ..NotePatch::default()
+                    },
+                )
+            };
             match answer.as_str() {
                 "d" => {
-                    nb.update(id, |n| n.set_status(Status::Done))?;
+                    set_status(&note, Status::Done)?;
                     output::dim("        done");
                 }
                 "s" => {
-                    let n = nb.snooze(id, None)?;
+                    let n: NoteDto = api.post(
+                        &format!("/api/notes/{}/snooze", note.id),
+                        &SnoozeBody::default(),
+                    )?;
                     output::dim(&format!(
                         "        back on {}",
                         n.meta.resurface.map(|d| d.to_string()).unwrap_or_default()
@@ -541,19 +741,20 @@ fn review(nb: &mut Notebook, limit: usize, json: bool) -> Result<()> {
                 }
                 "k" => {
                     // Keep: out of the inbox, but check on it again later.
-                    nb.update(id, |n| {
-                        n.set_status(Status::Active);
-                        cairn_core::review::snooze(n, None);
-                    })?;
+                    set_status(&note, Status::Active)?;
+                    api.post::<_, NoteDto>(
+                        &format!("/api/notes/{}/snooze", note.id),
+                        &SnoozeBody::default(),
+                    )?;
                     output::dim("        kept (active)");
                 }
                 "a" => {
-                    nb.update(id, |n| n.set_status(Status::Archived))?;
+                    set_status(&note, Status::Archived)?;
                     output::dim("        archived");
                 }
                 "o" => {
-                    editor::edit(&nb.path_of(id)?)?;
-                    nb.refresh()?;
+                    open(api, &note.id, false)?;
+                    note = api.get(&format!("/api/notes/{}", note.id))?;
                     continue;
                 }
                 "q" => return Ok(()),
@@ -566,16 +767,29 @@ fn review(nb: &mut Notebook, limit: usize, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn prompt(text: &str) -> Result<String> {
-    use std::io::Write;
-    anstream::print!("{text}");
-    anstream::stdout().flush()?;
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    Ok(line.trim().to_lowercase())
+// ------------------------------------------------------------- import / export
+
+fn to_input(c: Candidate) -> NoteInput {
+    let n = c.note;
+    NoteInput {
+        body: n.body,
+        title: n.title,
+        kind: Some(n.kind),
+        status: Some(n.status),
+        priority: Some(n.priority),
+        tags: n.tags,
+        url: n.source.url,
+        source: Some(n.source.kind),
+        source_title: n.source.title,
+        repo: n.source.repo,
+        branch: n.source.branch,
+        created: n.created,
+        updated: c.updated,
+        imported: n.imported,
+    }
 }
 
-fn import(nb: &mut Notebook, source: ImportSource, json: bool) -> Result<()> {
+fn import(api: &Api, source: ImportSource, json: bool) -> Result<()> {
     let (found, skipped, apply) = match source {
         ImportSource::Keep { path, apply } => {
             let (found, skipped) = cairn_core::import::keep(&path)
@@ -583,25 +797,26 @@ fn import(nb: &mut Notebook, source: ImportSource, json: bool) -> Result<()> {
             (found, skipped, apply)
         }
         ImportSource::Scan { root, apply } => {
-            let (found, skipped) = cairn_core::import::scan(&root, nb.root())?;
+            let exclude = client::config_dir()?;
+            let (found, skipped) = cairn_core::import::scan(&root, &exclude)?;
             (found, skipped, apply)
         }
     };
     for (path, why) in &skipped {
         eprintln!("warning: skipped {}: {why}", path.display());
     }
-    let (fresh, already) = nb.new_candidates(found)?;
+    let attachments: usize = found.iter().map(|c| c.attachments.len()).sum();
 
     if !apply {
         if json {
-            let list: Vec<_> = fresh
+            let list: Vec<_> = found
                 .iter()
                 .map(|c| serde_json::json!({ "key": c.key, "title": c.note.title, "origin": c.origin }))
                 .collect();
             println!("{}", serde_json::to_string_pretty(&list)?);
             return Ok(());
         }
-        for c in &fresh {
+        for c in &found {
             println!(
                 "  {}  {}",
                 c.note.title.as_deref().unwrap_or("(untitled)"),
@@ -609,25 +824,54 @@ fn import(nb: &mut Notebook, source: ImportSource, json: bool) -> Result<()> {
             );
         }
         println!(
-            "{} to import, {} already imported. Run again with --apply to import.",
-            fresh.len(),
-            already
+            "{} found. Run again with --apply to import; ones imported before are skipped.",
+            found.len()
         );
+        if attachments > 0 {
+            println!(
+                "{attachments} attachment(s) (images) aren't imported: Cairn stores text only."
+            );
+        }
         return Ok(());
     }
 
-    let notes = nb.import(fresh)?;
+    let inputs: Vec<NoteInput> = found.into_iter().map(to_input).collect();
+    let mut total = ImportResult {
+        imported: 0,
+        skipped: 0,
+    };
+    for chunk in inputs.chunks(500) {
+        let r: ImportResult = api.post("/api/import", &chunk)?;
+        total.imported += r.imported;
+        total.skipped += r.skipped;
+    }
     if json {
-        let ids: Vec<_> = notes.iter().map(|n| &n.meta.id).collect();
+        println!("{}", serde_json::to_string(&total)?);
+    } else {
+        println!(
+            "{} imported, {} already there",
+            total.imported, total.skipped
+        );
+    }
+    Ok(())
+}
+
+fn export(api: &Api, dir: &std::path::Path, json: bool) -> Result<()> {
+    let notes: Vec<NoteDto> = api.get("/api/export")?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    for dto in &notes {
+        let note = dto.clone().into_note();
+        let path = dir.join(note.file_name());
+        fs::write(&path, note.to_markdown()?)
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    if json {
         println!(
             "{}",
-            serde_json::json!({ "imported": ids, "already": already })
+            serde_json::json!({ "exported": notes.len(), "dir": dir })
         );
     } else {
-        for n in &notes {
-            output::saved("imported", &n.short_id(), &n.meta.title);
-        }
-        println!("{} imported, {} already there", notes.len(), already);
+        println!("exported {} notes to {}", notes.len(), dir.display());
     }
     Ok(())
 }

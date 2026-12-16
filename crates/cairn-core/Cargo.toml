@@ -1,16 +1,13 @@
 [package]
 name = "cairn-core"
-description = "Core library for Cairn: notes, vault, index, search"
+description = "Core library for Cairn: note model, query, ranking, graph, review, importers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-blake3.workspace = true
 chrono.workspace = true
-dirs.workspace = true
 regex.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true

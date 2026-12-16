@@ -293,6 +293,56 @@ impl Note {
     }
 }
 
+/// A partial edit, e.g. from the web UI. Unset fields are left alone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NotePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    /// Replaces the frontmatter tags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl NotePatch {
+    pub fn apply(&self, note: &mut Note) {
+        if let Some(body) = &self.body {
+            note.body = clean_body(body);
+        }
+        if let Some(title) = &self.title {
+            note.meta.title = if title.trim().is_empty() {
+                derive_title(&note.body)
+            } else {
+                title.trim().to_string()
+            };
+        }
+        if let Some(kind) = self.kind {
+            note.meta.kind = kind;
+        }
+        if let Some(status) = self.status {
+            note.set_status(status);
+        }
+        if let Some(p) = self.priority {
+            note.meta.priority = p.min(MAX_PRIORITY);
+        }
+        if let Some(tags) = &self.tags {
+            note.meta.tags = normalize_tags(tags);
+        }
+        if let Some(url) = &self.url {
+            note.meta.source.url = Some(url.trim().to_string()).filter(|u| !u.is_empty());
+        }
+    }
+}
+
 /// The last 6 characters of a ULID. The first 10 encode time, so notes made close
 /// together share a prefix; the tail is random and makes a good handle.
 pub fn short_id(id: &str) -> String {

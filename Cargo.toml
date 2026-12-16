@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cairn-core", "crates/cairn-cli"]
+members = ["crates/cairn-core", "crates/cairn-cli", "crates/cairn-server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,15 +12,27 @@ cairn-core = { path = "crates/cairn-core" }
 anstream = "1"
 anstyle = "1"
 anyhow = "1"
+argon2 = "0.6"
+axum = "0.8"
 blake3 = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 dirs = "7"
+dotenvy = "0.15"
+getrandom = "0.4"
+mime_guess = "2"
 regex = "1"
-rusqlite = { version = "0.44", features = ["bundled"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "native-tls", "http2"] }
+rpassword = "7"
+rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "chrono"] }
 tempfile = "3"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time", "fs"] }
+tower-http = { version = "0.7", features = ["cors", "compression-gzip", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ulid = "3"
