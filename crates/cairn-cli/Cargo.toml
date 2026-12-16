@@ -1,16 +1,16 @@
 [package]
-name = "tn-cli"
-description = "The `tn` command: capture and find notes from the terminal"
+name = "cairn-cli"
+description = "The `cairn` command: capture and find notes from the terminal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "tn"
+name = "cairn"
 path = "src/main.rs"
 
 [dependencies]
-tn-core.workspace = true
+cairn-core.workspace = true
 anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true

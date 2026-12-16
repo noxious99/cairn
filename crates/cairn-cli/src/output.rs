@@ -2,9 +2,9 @@
 
 use anstream::println;
 use anstyle::{AnsiColor, Style};
+use cairn_core::index::{HIGHLIGHT_END, HIGHLIGHT_START};
+use cairn_core::{Hit, Kind};
 use chrono::{DateTime, Utc};
-use tn_core::index::{HIGHLIGHT_END, HIGHLIGHT_START};
-use tn_core::{Hit, Kind};
 
 const DIM: Style = Style::new().dimmed();
 const BOLD: Style = Style::new().bold();

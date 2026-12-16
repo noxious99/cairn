@@ -1,6 +1,6 @@
 [package]
-name = "tn-core"
-description = "Core library for take-the-note: notes, vault, index, search"
+name = "cairn-core"
+description = "Core library for Cairn: notes, vault, index, search"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

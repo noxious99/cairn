@@ -1,4 +1,4 @@
-//! take-the-note core: a vault of Markdown notes plus a SQLite index for search.
+//! Cairn core: a vault of Markdown notes plus a SQLite index for search.
 //!
 //! [`Notebook`] is the API every front end (CLI, MCP, server, desktop) uses.
 
@@ -215,7 +215,7 @@ impl Notebook {
         Ok(note)
     }
 
-    /// Move a note to `.tn/trash/`.
+    /// Move a note to `.cairn/trash/`.
     pub fn trash(&mut self, id: &str) -> Result<PathBuf> {
         let abs = self.path_of(id)?;
         let dest = self.vault.trash(&abs)?;

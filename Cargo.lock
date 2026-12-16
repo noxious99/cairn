@@ -114,6 +114,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "cairn-cli"
+version = "0.1.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "anyhow",
+ "cairn-core",
+ "chrono",
+ "clap",
+ "serde_json",
+]
+
+[[package]]
+name = "cairn-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "dirs",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror",
+ "ulid",
+]
+
+[[package]]
 name = "cc"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -761,35 +790,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "tn-cli"
-version = "0.1.0"
-dependencies = [
- "anstream",
- "anstyle",
- "anyhow",
- "chrono",
- "clap",
- "serde_json",
- "tn-core",
-]
-
-[[package]]
-name = "tn-core"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "chrono",
- "dirs",
- "regex",
- "rusqlite",
- "serde",
- "serde_yaml_ng",
- "tempfile",
- "thiserror",
- "ulid",
 ]
 
 [[package]]

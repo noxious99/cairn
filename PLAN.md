@@ -1,8 +1,8 @@
-# take-the-note — plan
+# Cairn — plan
 
 One place for every note: a snippet from a website, an idea or fix Claude gave you, a "look at this later", a long write-up. Capture in under 3 seconds from wherever you are, organise as a graph rather than folders, find it again by meaning, and reach it from any device. Rust everywhere it matters.
 
-Working name for the CLI and binaries: **`tn`**.
+**Cairn**: a cairn is a small stack of stones hikers leave to mark a trail. You drop one quickly, they link into a path, and they help you find your way back, which is capture, graph and resurfacing. Command: `cairn`. Vault: `~/cairn`.
 
 ---
 
@@ -44,7 +44,7 @@ vault/
     01JF3K8Q2V-borrow-checker-fix-in-parser.md
     01JF3KA77M-tauri-global-shortcut.md
   assets/            # pasted images, attachments
-  .tn/index.db       # derived; safe to delete
+  .cairn/index.db       # derived; safe to delete
 ```
 
 Flat directory. Filename = ULID + slug (stable id, readable name). Structure comes only from links.
@@ -87,17 +87,17 @@ So "all fixes from the `take-the-note` repo" or "every snippet from docs.rs tagg
 | # | Where you are | How you capture | What gets saved automatically |
 |---|---|---|---|
 | 1 | **Anywhere on desktop** | Global hotkey `Ctrl+Shift+Space` → small floating box, pre-filled with the clipboard. `Enter` saves, `Esc` cancels. | Active window title (on Windows this gives the browser tab title), time |
-| 2 | **Browser** | Select text → `Alt+S` or right-click "Save to tn" (tiny WebExtension) | Selection, URL, page title, `kind: snippet` |
-| 3 | **Terminal** | `tn add "text"` (also how ideas and fixes from Claude get saved for now: copy, then `tn add`), `tn add -t rust,async`, `cargo build 2>&1 \| tn add -` | cwd, git repo/branch |
-| 4 | **Phone (Android)** | Share from any app → "tn" (installed PWA registered as a Web Share Target), or a home-screen "quick note" shortcut that opens straight to the capture box | `source.type: phone`, URL + title if shared from Chrome |
+| 2 | **Browser** | Select text → `Alt+S` or right-click "Save to cairn" (tiny WebExtension) | Selection, URL, page title, `kind: snippet` |
+| 3 | **Terminal** | `cairn add "text"` (also how ideas and fixes from Claude get saved for now: copy, then `cairn add`), `cairn add -t rust,async`, `cargo build 2>&1 \| cairn add -` | cwd, git repo/branch |
+| 4 | **Phone (Android)** | Share from any app → "cairn" (installed PWA registered as a Web Share Target), or a home-screen "quick note" shortcut that opens straight to the capture box | `source.type: phone`, URL + title if shared from Chrome |
 
-Later: **Claude Code** directly. Say "save this fix to notes" and Claude calls a `tn` MCP tool (see *Later* in §10).
+Later: **Claude Code** directly. Say "save this fix to notes" and Claude calls a `cairn` MCP tool (see *Later* in §10).
 
 Everything lands in **Inbox** with `status: inbox`.
 
 ## 6. Find and rank
 
-**Search** (one box everywhere, also `tn find`):
+**Search** (one box everywhere, also `cairn find`):
 - Full-text via SQLite FTS5 (BM25) — handles big notes fine.
 - Filters: `kind:fix tag:rust repo:take-the-note from:docs.rs status:inbox before:2026-11`.
 - Semantic search (later milestone): local embeddings with `fastembed` (BGE-small, ~23 MB, CPU) stored with `sqlite-vec`. "that thing about rust lifetimes in closures" finds the note even without those words. Results merged with BM25 (hybrid ranking).
@@ -110,19 +110,19 @@ Everything lands in **Inbox** with `status: inbox`.
 
 **Resurfacing** (the "look into later" problem):
 - `todo` and `inbox` notes get a `resurface` date (default +3 days, then +7, +21, like spaced repetition).
-- Home screen / `tn review` shows today's 5–10 due notes: done / snooze / archive / link.
+- Home screen / `cairn review` shows today's 5–10 due notes: done / snooze / archive / link.
 - Stale inbox items (>30 days untouched) are flagged for archive.
 
 ## 7. Architecture
 
 ```
-                         ┌──────────────── tn-core (Rust lib) ────────────────┐
+                         ┌──────────────── cairn-core (Rust lib) ────────────────┐
                          │ vault (md files) · frontmatter parse · link graph   │
                          │ SQLite index + FTS5 · search/rank · file watcher    │
                          │ Store trait (FsStore · PgStore) · sync · embeds    │
                          └───────▲──────────▲──────────▲──────────▲────────────┘
                                  │          │          │          │
-                              tn-cli     tn-mcp    tn-server   desktop (Tauri 2)
+                              cairn-cli     cairn-mcp    cairn-server   desktop (Tauri 2)
                               (clap)     (later:   (axum: REST  global hotkey, popup,
                                           rmcp,     + serves     editor, graph view
                                           Claude     web UI/PWA)
@@ -133,26 +133,26 @@ Everything lands in **Inbox** with `status: inbox`.
                                    browser extension ──┘
 ```
 
-**One frontend** (`web/`) is used twice: served by `tn-server` as the PWA for phone/other machines, and bundled into the Tauri desktop app. Editor: CodeMirror 6 (handles large documents). Graph: `sigma.js` or `cytoscape.js`.
+**One frontend** (`web/`) is used twice: served by `cairn-server` as the PWA for phone/other machines, and bundled into the Tauri desktop app. Editor: CodeMirror 6 (handles large documents). Graph: `sigma.js` or `cytoscape.js`.
 
 ### Multi-device: hub on Render
 
 ```
  desktop (Tauri + CLI + MCP)                 Render web service              Neon (Postgres)
- vault/*.md  + local index.db  ◄── sync ──►  tn-server (Docker)   ◄──────►   notes, links, tags,
+ vault/*.md  + local index.db  ◄── sync ──►  cairn-server (Docker)   ◄──────►   notes, links, tags,
                                              serves Svelte PWA                tsvector + pgvector
                                                    ▲
                        Android PWA ────────────────┘  (offline queue in IndexedDB)
 ```
 
-- **Hub = `tn-server` on Render**, built from a Dockerfile in the repo and redeployed automatically on push. It serves both the REST API and the built Svelte app, so it is one service and one URL, with no CORS to deal with.
+- **Hub = `cairn-server` on Render**, built from a Dockerfile in the repo and redeployed automatically on push. It serves both the REST API and the built Svelte app, so it is one service and one URL, with no CORS to deal with.
 - **Hub storage = Neon (serverless Postgres), not Render's disk.** Render's free tier has no persistent disk: anything written to the filesystem is lost on restart or redeploy. Keeping the data in Neon means the same code runs on free *and* paid Render. Upgrading only changes the instance type, with no migration.
 - **Why Neon fits:** Postgres has the two search features the hub needs built in:
   - **Full-text:** a generated `tsvector` column + GIN index, queried with `websearch_to_tsquery` (supports `"exact phrase"`, `-exclude`, `or`) and ranked with `ts_rank`.
   - **Semantic:** the `pgvector` extension stores the embeddings the desktop computes, so the phone gets "search by meaning" and "related notes" without the hub running a model.
   - Free plan: 1 GB storage per project and 100 compute-hours/month. The database sleeps after 5 min idle and wakes in well under a second, much faster than Render's own wake-up. Text notes are tiny, so 1 GB holds hundreds of thousands of them.
 - **Desktop keeps a full local copy** (Markdown files + local SQLite), so it works offline and stays fast. It syncs with the hub: each note carries `(id, hash, base_hash, updated)`. Changed on one side → copy it across. Changed on both → keep both and link them as a conflict for you to resolve. Captures are always *new* notes, so they never conflict. This is the Joplin/Obsidian-Sync model, which is enough for one person.
-- **In `tn-core` this is a `Store` trait** with two implementations: `FsStore` (files + SQLite, desktop) and `PgStore` (Neon, hub). Sync is "diff two stores", which makes good Rust trait practice. The cost of Neon over a SQLite-based host is two SQL dialects (SQLite locally, Postgres on the hub); the trait keeps them apart, with `rusqlite` locally and `sqlx` on the hub.
+- **In `cairn-core` this is a `Store` trait** with two implementations: `FsStore` (files + SQLite, desktop) and `PgStore` (Neon, hub). Sync is "diff two stores", which makes good Rust trait practice. The cost of Neon over a SQLite-based host is two SQL dialects (SQLite locally, Postgres on the hub); the trait keeps them apart, with `rusqlite` locally and `sqlx` on the hub.
 - **Images and attachments** don't go in Postgres. Notes reference them; the hub stores them in object storage (Cloudflare R2's free tier) when that becomes needed. Text-only notes come first.
 - **Auth:** a single bearer token (env var on Render), stored once in the PWA, the desktop app and the browser extension. HTTPS comes from Render.
 - **Later, only if conflicts become a real pain:** move note bodies to a CRDT (`loro`, Rust, 1.x stable) so edits merge automatically.
@@ -195,12 +195,12 @@ Everything lands in **Inbox** with `status: inbox`.
 take-the-note/
   Cargo.toml            # workspace
   crates/
-    tn-core/            # model, vault, index, search, rank, graph
-    tn-cli/             # `tn` binary
-    tn-server/          # axum API + static web UI (the Render hub)
-    tn-mcp/             # (later) MCP server for Claude Code
+    cairn-core/            # model, vault, index, search, rank, graph
+    cairn-cli/             # `cairn` binary
+    cairn-server/          # axum API + static web UI (the Render hub)
+    cairn-mcp/             # (later) MCP server for Claude Code
   apps/
-    desktop/            # Tauri 2 (src-tauri depends on tn-core)
+    desktop/            # Tauri 2 (src-tauri depends on cairn-core)
   web/                  # shared UI (PWA + desktop)
   extension/            # browser WebExtension
   Dockerfile            # hub image for Render
@@ -213,18 +213,18 @@ take-the-note/
 
 Each step ends with something you use *that day*, so the app replaces Keep early instead of at the end.
 
-**M0 — Core + CLI (a weekend). ✅ Done 2026-12-17.** `tn-core`: write/read notes, frontmatter, rebuild index, FTS5 search. `tn-cli`: `add`, `list`, `find`, `open` (opens in `$EDITOR`/VS Code), `inbox`, `reindex`. Auto-detect git repo for `source`.
+**M0 — Core + CLI (a weekend). ✅ Done 2026-12-17.** `cairn-core`: write/read notes, frontmatter, rebuild index, FTS5 search. `cairn-cli`: `add`, `list`, `find`, `open` (opens in `$EDITOR`/VS Code), `inbox`, `reindex`. Auto-detect git repo for `source`.
 *Rust you learn:* structs/enums, `serde`, `Result` + `?`, modules, workspaces, `rusqlite`, unit tests with `tempfile`.
 
-**M1 — Import what you already have.** `tn import keep <takeout-dir>` (Google Keep Takeout JSON: text, labels → tags, pinned → priority, archived → status) and `tn import scan F:\` (finds stray `note.md`/`notes.md`/`TODO.md` across repos, imports with the repo as source). Both dry-run by default and show what they'd import.
+**M1 — Import what you already have.** `cairn import keep <takeout-dir>` (Google Keep Takeout JSON: text, labels → tags, pinned → priority, archived → status) and `cairn import scan F:\` (finds stray `note.md`/`notes.md`/`TODO.md` across repos, imports with the repo as source). Both dry-run by default and show what they'd import.
 *Rust:* iterators, `serde_json`, `walkdir`, `std::process` exit codes.
 
 **M2 — Hub on Render, Android, browser.**
-- `tn-core`: extract the `Store` trait; add `PgStore` (Neon) with `sqlx` migrations: `notes` table, generated `tsvector` column + GIN index, `links`, `tags`; enable `pgvector`.
-- `tn-server`: REST (create/search/get/update/graph/sync), bearer-token middleware, search via `websearch_to_tsquery` + `ts_rank`, serves `web/dist`.
+- `cairn-core`: extract the `Store` trait; add `PgStore` (Neon) with `sqlx` migrations: `notes` table, generated `tsvector` column + GIN index, `links`, `tags`; enable `pgvector`.
+- `cairn-server`: REST (create/search/get/update/graph/sync), bearer-token middleware, search via `websearch_to_tsquery` + `ts_rank`, serves `web/dist`.
 - `web/` (Svelte): inbox, search, note view/editor, backlinks. PWA manifest with `share_target`, service worker, IndexedDB offline queue.
-- `Dockerfile` + `render.yaml`; Render free web service, Neon free project, `TN_TOKEN` / `DATABASE_URL` env vars. Run `cargo sqlx prepare` so the Docker build compiles checked queries without a live DB.
-- `tn sync` on desktop (manual command first; automatic in M3).
+- `Dockerfile` + `render.yaml`; Render free web service, Neon free project, `CAIRN_TOKEN` / `DATABASE_URL` env vars. Run `cargo sqlx prepare` so the Docker build compiles checked queries without a live DB.
+- `cairn sync` on desktop (manual command first; automatic in M3).
 - Browser extension posts to the hub (or to the local desktop app when it's running).
 - Install the PWA on Android and check that sharing from Chrome / YouTube / Twitter lands in the Inbox.
 
@@ -233,11 +233,11 @@ Each step ends with something you use *that day*, so the app replaces Keep early
 **M3 — Desktop app.** Tauri 2 shell around `web/`; global hotkey quick-capture window (clipboard + active window title); system tray; background sync with the hub every few minutes and on change; `notify` watcher so external edits re-index; graph view (global + local around a note).
 *Rust:* Tauri commands and managed state, threads/channels, Windows APIs via the `windows` crate (foreground window title).
 
-**M4 — Ranking and resurfacing.** Priority hotkeys in triage, computed score, `resurface` scheduling, `tn review` + home "due today" list, stale-inbox detection.
+**M4 — Ranking and resurfacing.** Priority hotkeys in triage, computed score, `resurface` scheduling, `cairn review` + home "due today" list, stale-inbox detection.
 
 **M5 — Semantic layer.** Embeddings on save, computed **on the desktop** (a free Render instance has too little RAM to run the model comfortably), hybrid search, "related notes" panel, suggested links and tags. The vectors sync to the hub into a `pgvector` column, so phone search can mix keyword (`tsvector`) and meaning (vector distance) without the hub running a model.
 
-**Later, if wanted:** Claude Code connection: `tn-mcp` (`rmcp`, stdio) with tools `save_note`, `search_notes`, `get_note`, `link_notes`, registered in Claude Code so "save this fix to notes" works mid-session and records the repo, branch and `source.type: claude`, plus a `/note` slash command; Tauri Android app (native share target, home-screen widget), CRDT, LLM auto-titling/tagging for raw captures, publishing a note as a public page.
+**Later, if wanted:** Claude Code connection: `cairn-mcp` (`rmcp`, stdio) with tools `save_note`, `search_notes`, `get_note`, `link_notes`, registered in Claude Code so "save this fix to notes" works mid-session and records the repo, branch and `source.type: claude`, plus a `/note` slash command; Tauri Android app (native share target, home-screen widget), CRDT, LLM auto-titling/tagging for raw captures, publishing a note as a public page.
 
 ## 11. Decisions
 

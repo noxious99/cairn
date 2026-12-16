@@ -6,9 +6,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-/// `$TN_EDITOR`, `$VISUAL`, `$EDITOR`, then VS Code if installed, then a platform default.
+/// `$CAIRN_EDITOR`, `$VISUAL`, `$EDITOR`, then VS Code if installed, then a platform default.
 fn editor_command() -> String {
-    for var in ["TN_EDITOR", "VISUAL", "EDITOR"] {
+    for var in ["CAIRN_EDITOR", "VISUAL", "EDITOR"] {
         if let Ok(cmd) = env::var(var)
             && !cmd.trim().is_empty()
         {
@@ -57,7 +57,7 @@ pub fn edit(path: &Path) -> Result<()> {
         .args(parts)
         .arg(path)
         .status()
-        .with_context(|| format!("could not start editor '{cmdline}' (set TN_EDITOR)"))?;
+        .with_context(|| format!("could not start editor '{cmdline}' (set CAIRN_EDITOR)"))?;
     if !status.success() {
         bail!("editor '{cmdline}' exited with {status}");
     }

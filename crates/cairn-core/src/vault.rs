@@ -3,8 +3,8 @@
 //! ```text
 //! vault/
 //!   notes/*.md        one file per note (flat; subfolders are read too)
-//!   .tn/index.db      derived search index, safe to delete
-//!   .tn/trash/        removed notes
+//!   .cairn/index.db      derived search index, safe to delete
+//!   .cairn/trash/        removed notes
 //! ```
 
 use std::fs;
@@ -37,14 +37,14 @@ impl Vault {
         Ok(vault)
     }
 
-    /// `$TN_VAULT`, or `~/tn-vault`.
+    /// `$CAIRN_VAULT`, or `~/cairn`.
     pub fn default_root() -> PathBuf {
-        if let Some(p) = std::env::var_os("TN_VAULT").filter(|p| !p.is_empty()) {
+        if let Some(p) = std::env::var_os("CAIRN_VAULT").filter(|p| !p.is_empty()) {
             return PathBuf::from(p);
         }
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("tn-vault")
+            .join("cairn")
     }
 
     pub fn root(&self) -> &Path {
@@ -56,7 +56,7 @@ impl Vault {
     }
 
     pub fn meta_dir(&self) -> PathBuf {
-        self.root.join(".tn")
+        self.root.join(".cairn")
     }
 
     pub fn index_path(&self) -> PathBuf {
@@ -146,7 +146,7 @@ impl Vault {
         Ok(())
     }
 
-    /// Move a note into `.tn/trash/` instead of deleting it.
+    /// Move a note into `.cairn/trash/` instead of deleting it.
     pub fn trash(&self, path: &Path) -> Result<PathBuf> {
         let trash = self.meta_dir().join("trash");
         fs::create_dir_all(&trash).map_err(io_err(&trash))?;

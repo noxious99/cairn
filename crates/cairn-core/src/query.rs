@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! borrow checker "exact phrase" -excluded
-//! kind:fix  status:inbox  is:done  tag:rust  #rust  repo:take-the-note
+//! kind:fix  status:inbox  is:done  tag:rust  #rust  repo:my-project
 //! from:claude  from:docs.rs  p:2  before:2026-11-01  after:2026-10-01
 //! ```
 //! Unknown `key:value` words are searched as text.
@@ -195,12 +195,12 @@ mod tests {
     #[test]
     fn parses_filters_and_terms() {
         let q = Query::parse(
-            r#"borrow "two words" -unsafe kind:fix #Rust repo:tn from:docs.rs p:2 error:foo"#,
+            r#"borrow "two words" -unsafe kind:fix #Rust repo:cairn from:docs.rs p:2 error:foo"#,
         )
         .unwrap();
         assert_eq!(q.kind, Some(Kind::Fix));
         assert_eq!(q.tags, vec!["rust"]);
-        assert_eq!(q.repo.as_deref(), Some("tn"));
+        assert_eq!(q.repo.as_deref(), Some("cairn"));
         assert_eq!(q.from, Some(SourceFilter::Domain("docs.rs".into())));
         assert_eq!(q.min_priority, Some(2));
         assert_eq!(

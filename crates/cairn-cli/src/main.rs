@@ -1,4 +1,4 @@
-//! `tn`: capture and find notes from the terminal.
+//! `cairn`: capture and find notes from the terminal.
 
 mod editor;
 mod output;
@@ -11,18 +11,14 @@ use std::str::FromStr;
 
 use anstream::{eprintln, println};
 use anyhow::{Context, Result, bail};
+use cairn_core::{Hit, Kind, NewNote, Note, Notebook, Order, Query, Source, SourceType, Status};
 use clap::{Args, Parser, Subcommand};
-use tn_core::{Hit, Kind, NewNote, Note, Notebook, Order, Query, Source, SourceType, Status};
 
 #[derive(Parser)]
-#[command(
-    name = "tn",
-    version,
-    about = "Take the note: capture, link and find notes"
-)]
+#[command(name = "cairn", version, about = "Cairn: capture, link and find notes")]
 struct Cli {
-    /// Vault folder [default: ~/tn-vault]
-    #[arg(long, env = "TN_VAULT", global = true)]
+    /// Vault folder [default: ~/cairn]
+    #[arg(long, env = "CAIRN_VAULT", global = true)]
     vault: Option<PathBuf>,
 
     /// Print JSON instead of text
@@ -63,7 +59,7 @@ enum Command {
     Set(SetArgs),
     /// Mark a note as done
     Done { id: String },
-    /// Move a note to the trash (.tn/trash)
+    /// Move a note to the trash (.cairn/trash)
     Rm { id: String },
     /// Rebuild the search index from the files
     Reindex,
@@ -79,7 +75,7 @@ Query syntax:
   kind:fix             note | snippet | idea | fix | todo
   is:inbox             inbox | active | done | archived (archived hidden otherwise)
   #rust  tag:rust      tag
-  repo:take-the-note   captured inside that git repo
+  repo:my-project      captured inside that git repo
   from:claude          manual | terminal | web | claude | phone, or a domain like from:docs.rs
   p:2                  priority 2 or higher
   after:2026-11-01  before:2026-12-01";
@@ -149,8 +145,8 @@ struct SetArgs {
 }
 
 /// clap value parser for the core's string enums.
-fn parse<T: FromStr<Err = tn_core::Error>>(s: &str) -> Result<T, String> {
-    s.parse().map_err(|e: tn_core::Error| e.to_string())
+fn parse<T: FromStr<Err = cairn_core::Error>>(s: &str) -> Result<T, String> {
+    s.parse().map_err(|e: cairn_core::Error| e.to_string())
 }
 
 fn main() -> ExitCode {
@@ -169,7 +165,7 @@ fn run(cli: Cli) -> Result<()> {
     let root = cli
         .vault
         .clone()
-        .unwrap_or_else(tn_core::vault::Vault::default_root);
+        .unwrap_or_else(cairn_core::vault::Vault::default_root);
     let (mut nb, report) = Notebook::open(&root)
         .with_context(|| format!("could not open vault at {}", root.display()))?;
     for (path, err) in &report.errors {
@@ -196,7 +192,7 @@ fn run(cli: Cli) -> Result<()> {
                 kind: args.kind,
                 tags: args
                     .tag
-                    .map(|t| tn_core::links::normalize_tag(&t))
+                    .map(|t| cairn_core::links::normalize_tag(&t))
                     .into_iter()
                     .collect(),
                 ..Query::default()
@@ -309,7 +305,7 @@ fn add(nb: &mut Notebook, args: AddArgs, json: bool) -> Result<()> {
     if !args.no_context
         && let Some(git) = std::env::current_dir()
             .ok()
-            .and_then(|d| tn_core::context::git_context(&d))
+            .and_then(|d| cairn_core::context::git_context(&d))
     {
         source.repo = Some(git.repo);
         source.branch = git.branch;
@@ -360,7 +356,7 @@ fn set(nb: &mut Notebook, args: SetArgs, json: bool) -> Result<()> {
         && args.untag.is_empty()
         && args.url.is_none();
     if nothing {
-        bail!("nothing to change (see `tn set --help`)");
+        bail!("nothing to change (see `cairn set --help`)");
     }
     let id = nb.resolve(&args.id)?;
     let note = nb.update(&id, |n| {
@@ -380,7 +376,7 @@ fn set(nb: &mut Notebook, args: SetArgs, json: bool) -> Result<()> {
         if let Some(u) = args.url {
             m.source.url = Some(u);
         }
-        for t in args.tag.iter().map(|t| tn_core::links::normalize_tag(t)) {
+        for t in args.tag.iter().map(|t| cairn_core::links::normalize_tag(t)) {
             if !t.is_empty() && !m.tags.contains(&t) {
                 m.tags.push(t);
             }
@@ -388,7 +384,7 @@ fn set(nb: &mut Notebook, args: SetArgs, json: bool) -> Result<()> {
         let remove: Vec<String> = args
             .untag
             .iter()
-            .map(|t| tn_core::links::normalize_tag(t))
+            .map(|t| cairn_core::links::normalize_tag(t))
             .collect();
         m.tags.retain(|t| !remove.contains(t));
     })?;

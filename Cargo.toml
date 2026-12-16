@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tn-core", "crates/tn-cli"]
+members = ["crates/cairn-core", "crates/cairn-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-tn-core = { path = "crates/tn-core" }
+cairn-core = { path = "crates/cairn-core" }
 anstream = "1"
 anstyle = "1"
 anyhow = "1"
