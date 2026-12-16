@@ -201,3 +201,7 @@ cargo run -p cairn-desktop             # desktop app, development build
 ```
 
 The database test creates two throwaway users (named `t-…`) and deletes them afterwards, so it's safe to run against your real database.
+
+## License
+
+Apache 2.0; see [LICENSE](LICENSE).
