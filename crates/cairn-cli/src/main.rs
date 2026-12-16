@@ -1,4 +1,4 @@
-//! `cairn`: capture and find notes from the terminal.
+//! `tn`: capture and find notes from the terminal.
 
 mod editor;
 mod output;
@@ -15,7 +15,7 @@ use cairn_core::{Hit, Kind, NewNote, Note, Notebook, Order, Query, Source, Sourc
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "cairn", version, about = "Cairn: capture, link and find notes")]
+#[command(name = "tn", version, about = "Cairn: capture, link and find notes")]
 struct Cli {
     /// Vault folder [default: ~/cairn]
     #[arg(long, env = "CAIRN_VAULT", global = true)]
@@ -356,7 +356,7 @@ fn set(nb: &mut Notebook, args: SetArgs, json: bool) -> Result<()> {
         && args.untag.is_empty()
         && args.url.is_none();
     if nothing {
-        bail!("nothing to change (see `cairn set --help`)");
+        bail!("nothing to change (see `tn set --help`)");
     }
     let id = nb.resolve(&args.id)?;
     let note = nb.update(&id, |n| {
