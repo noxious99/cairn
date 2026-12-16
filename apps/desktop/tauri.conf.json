@@ -4,8 +4,7 @@
   "version": "0.1.0",
   "identifier": "app.cairn.desktop",
   "build": {
-    "frontendDist": "../../web/dist",
-    "beforeBuildCommand": "npm --prefix ../../web run build"
+    "frontendDist": "../../web/dist"
   },
   "app": {
     "withGlobalTauri": true,

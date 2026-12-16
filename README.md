@@ -69,7 +69,8 @@ tn status
 
 **Desktop app**
 ```sh
-cargo run -p cairn-desktop                 # or build an installer: npx @tauri-apps/cli build (in apps/desktop)
+cargo run -p cairn-desktop                 # development build (also opens a console window)
+cd web && npm run build && cd ../apps/desktop && npx @tauri-apps/cli build   # installer, in target/release/bundle/nsis
 ```
 Sign in with your server's URL. Press `Ctrl+Shift+Space` anywhere to save a note; closing the window keeps Cairn in the tray.
 
