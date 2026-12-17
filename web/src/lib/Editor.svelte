@@ -1,11 +1,18 @@
 <script lang="ts">
   // Markdown editor (CodeMirror 6), styled from the app's colour tokens.
-  import { autocompletion, completionKeymap, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
+  import {
+    autocompletion,
+    closeCompletion,
+    completionKeymap,
+    completionStatus,
+    type CompletionContext,
+    type CompletionResult,
+  } from '@codemirror/autocomplete';
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
   import { languages } from '@codemirror/language-data';
-  import { EditorState } from '@codemirror/state';
+  import { EditorState, Prec } from '@codemirror/state';
   import { EditorView, keymap, placeholder as placeholderExt } from '@codemirror/view';
   import { tags } from '@lezer/highlight';
   import { untrack } from 'svelte';
@@ -79,8 +86,16 @@
         doc,
         extensions: [
           history(),
-          autocompletion({ override: [tagCompletions], icons: false, activateOnTyping: true }),
-          keymap.of([...completionKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
+          autocompletion({ override: [tagCompletions], icons: false, activateOnTyping: true, defaultKeymap: false }),
+          // Esc closes the tag list only when it's showing; otherwise it reaches the page
+          // (to stop editing). The stock binding also swallowed it while a lookup was pending.
+          Prec.highest(
+            keymap.of([
+              { key: 'Escape', run: (v) => completionStatus(v.state) === 'active' && closeCompletion(v) },
+              ...completionKeymap.filter((b) => b.key !== 'Escape'),
+            ]),
+          ),
+          keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           markdown({ base: markdownLanguage, codeLanguages: languages }),
           syntaxHighlighting(style),
           EditorView.lineWrapping,
@@ -99,15 +114,17 @@
     return () => view?.destroy();
   });
 
-  // Replace the document when the value changes from outside (e.g. reload).
-  $effect(() => {
-    const v = value;
-    untrack(() => {
-      if (view && view.state.doc.toString() !== v) {
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: v } });
-      }
-    });
-  });
+  /**
+   * Replace the whole text (e.g. after reloading the note). The only way text
+   * gets in from outside: syncing on every `value` change let a slow save reply
+   * overwrite what was typed while it was in flight.
+   */
+  export function reset(text: string) {
+    value = text;
+    if (view && view.state.doc.toString() !== text) {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+    }
+  }
 </script>
 
 <div class="editor" bind:this={host}></div>
