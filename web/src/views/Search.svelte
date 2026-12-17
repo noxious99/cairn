@@ -75,8 +75,13 @@
     <p class="empty">No notes match. Try fewer words, or remove a filter.</p>
   {:else}
     <ul class="list">
-      {#each hits as hit (hit.id)}
-        <NoteRow {hit} />
+      {#each hits as hit, i (hit.id)}
+        <NoteRow
+          bind:hit={hits[i]}
+          triage
+          keeps={(h) => (!status || h.status === status) && (!kind || h.kind === kind)}
+          onremove={(h) => (hits = hits.filter((x) => x.id !== h.id))}
+        />
       {/each}
     </ul>
   {/if}

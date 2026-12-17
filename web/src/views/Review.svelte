@@ -2,7 +2,9 @@
   // Notes due today, one at a time. Keys: d done, s snooze, k keep, a archive, x delete, o open, n skip.
   import { api, type Hit, type NoteDto, type Status } from '../lib/api';
   import { age, renderMarkdown, shortDate } from '../lib/format';
+  import Icon from '../lib/Icon.svelte';
   import { changed, fail, go, toast, trashNote } from '../lib/state.svelte';
+  import { tip } from '../lib/tip';
 
   let due = $state<Hit[]>([]);
   let index = $state(0);
@@ -123,9 +125,9 @@
       <button class="btn" onclick={snooze} disabled={busy}>Snooze <kbd>s</kbd></button>
       <button class="btn" onclick={keep} disabled={busy} title="Out of the inbox, back for review later">Keep <kbd>k</kbd></button>
       <button class="btn" onclick={archive} disabled={busy}>Archive <kbd>a</kbd></button>
-      <button class="btn danger" onclick={remove} disabled={busy}>Delete <kbd>x</kbd></button>
       <a class="btn quiet" href="#/note/{current.id}">Open <kbd>o</kbd></a>
       <button class="btn quiet" onclick={() => index++}>Skip <kbd>n</kbd></button>
+      <button class="icon-btn danger trash" use:tip={{ label: 'Move to trash', key: 'x' }} onclick={remove} disabled={busy}><Icon name="trash" /></button>
     </div>
   {/if}
 </section>
@@ -170,12 +172,18 @@
     gap: 0.4rem;
     margin-top: 1rem;
   }
+  .actions .trash {
+    margin-left: auto;
+  }
   .actions kbd {
     font-size: 0.6875rem;
     background: transparent;
   }
   @media (max-width: 640px) {
-    .actions kbd {
+    .actions .trash {
+    margin-left: auto;
+  }
+  .actions kbd {
       display: none;
     }
     .card {

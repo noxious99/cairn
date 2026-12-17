@@ -3,7 +3,9 @@
   // Anything left is removed automatically after 30 days.
   import { api, type Hit } from '../lib/api';
   import { age } from '../lib/format';
+  import Icon from '../lib/Icon.svelte';
   import NoteRow from '../lib/NoteRow.svelte';
+  import { tip } from '../lib/tip';
   import { changed, counts, fail, go, toast } from '../lib/state.svelte';
 
   let hits = $state<Hit[]>([]);
@@ -91,7 +93,7 @@
               <button class="btn quiet" onclick={() => (confirmOne = null)}>Cancel</button>
             {:else}
               <span class="muted small when">{deletedWhen(h)}</span>
-              <button class="btn quiet" onclick={() => restore(h)}>Restore</button>
+              <button class="icon-btn" use:tip={{ label: 'Restore' }} onclick={() => restore(h)}><Icon name="restore" /></button>
               <button class="btn quiet forever" onclick={() => (confirmOne = h.id)}>Delete forever</button>
             {/if}
           {/snippet}
@@ -125,6 +127,7 @@
   }
   .when {
     align-self: center;
+    margin-left: 0.5rem;
     margin-right: 0.25rem;
     white-space: nowrap;
   }

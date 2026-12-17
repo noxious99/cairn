@@ -1,9 +1,9 @@
 <script lang="ts">
   // New notes land here. Keep them (active), finish them (done) or archive them.
-  import { api, type Hit, type Status } from '../lib/api';
+  import { api, type Hit } from '../lib/api';
   import Capture from '../lib/Capture.svelte';
   import NoteRow from '../lib/NoteRow.svelte';
-  import { changed, counts, fail, toast, trashNote } from '../lib/state.svelte';
+  import { counts, fail } from '../lib/state.svelte';
 
   let hits = $state<Hit[]>([]);
   let loaded = $state(false);
@@ -16,35 +16,6 @@
       .catch(fail)
       .finally(() => (loaded = true));
   });
-
-  const verbs: Record<Status, string> = { active: 'Kept', done: 'Done', archived: 'Archived', inbox: 'Back in inbox' };
-
-  async function remove(hit: Hit) {
-    hits = hits.filter((h) => h.id !== hit.id);
-    try {
-      await trashNote(hit.id, hit.title, api);
-    } catch (e) {
-      fail(e);
-      changed();
-    }
-  }
-
-  async function move(hit: Hit, status: Status) {
-    hits = hits.filter((h) => h.id !== hit.id);
-    try {
-      await api.update(hit.id, { status });
-      changed();
-      toast(`${verbs[status]}: ${hit.title}`, {
-        action: {
-          label: 'Undo',
-          run: () => void api.update(hit.id, { status: 'inbox' }).then(changed, fail),
-        },
-      });
-    } catch (e) {
-      fail(e);
-      changed();
-    }
-  }
 </script>
 
 <section class="view">
@@ -63,15 +34,13 @@
     </p>
   {:else}
     <ul class="list">
-      {#each hits as hit (hit.id)}
-        <NoteRow {hit}>
-          {#snippet actions(h)}
-            <button class="btn quiet" onclick={() => move(h, 'active')} title="Keep it, out of the inbox">Keep</button>
-            <button class="btn quiet" onclick={() => move(h, 'done')}>Done</button>
-            <button class="btn quiet" onclick={() => move(h, 'archived')}>Archive</button>
-            <button class="btn quiet danger" onclick={() => remove(h)}>Delete</button>
-          {/snippet}
-        </NoteRow>
+      {#each hits as hit, i (hit.id)}
+        <NoteRow
+          bind:hit={hits[i]}
+          triage
+          keeps={(h) => h.status === 'inbox'}
+          onremove={(h) => (hits = hits.filter((x) => x.id !== h.id))}
+        />
       {/each}
     </ul>
   {/if}
