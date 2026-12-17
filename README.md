@@ -103,12 +103,14 @@ Everywhere — web, phone, desktop, extension and `tn login` — signing in work
 
 Open your server's address in a browser.
 
-- **Inbox** has a box at the top for new notes; `Ctrl+Enter` saves. Type `#` and Cairn suggests the tags you already use, most used first: `↑`/`↓` to choose, `Enter` or `Tab` to add. Below the box is everything not yet sorted, with **Keep**, **Done**, **Archive** and **Delete** on each note.
+- **Inbox** has a box at the top for new notes; `Ctrl+Enter` saves. Type `#` and Cairn suggests the tags you already use, most used first: `↑`/`↓` to choose, `Enter` or `Tab` to add. Below the box is everything not yet sorted.
+- **Every list** (Inbox, All notes, search results) sorts notes in place: pointing at a note shows icons to rename it, keep it, mark it done, archive it, send it back to the inbox or move it to the trash, and its coloured blaze changes its type. Each change has **Undo**.
 - **Search** is the box at the top; press `/` to jump to it. With nothing typed, the search page lists the filters.
-- **A note's page** shows it rendered, with **Delete** at the top right. **Edit** opens a Markdown editor that saves as you type, and suggests tags after `#` too. The side panel has status, priority (click the stones), tags, and when it comes back for review. Below the note are the notes that link to it, and the notes it links to; a link to a note that doesn't exist yet creates it.
-- **Review** shows notes due today one at a time. Keys: `d` done, `s` snooze, `k` keep, `a` archive, `x` delete, `o` open, `n` skip.
+- **Clicking a note** opens it in a panel beside the list (on a phone, full screen). The expand icon opens it as a full page, and the arrow at the top left of that page goes back. Click the text to edit it in a Markdown editor that saves as you type and suggests tags after `#`; `Esc` stops editing. Status, priority (click the stones), tags and when it comes back for review sit with it, and below it are the notes that link to it and the notes it links to; a link to a note that doesn't exist yet creates it.
+- **Keyboard**: press `?` for every shortcut. In lists, `↑`/`↓` move through notes and `Enter` opens one; `k` keep, `d` done, `a` archive, `i` back to inbox, `x` trash, `t` type, `r` rename. `g` then `i`, `r`, `a`, `g` or `t` goes to Inbox, Review, All notes, Graph or Tags. Buttons show their key when you point at them.
+- **Review** shows notes due today one at a time. Keys: `d` done, `s` snooze, `k` keep, `a` archive, `x` trash, `o` open, `n` skip.
 - **Trash** holds deleted notes. **Restore** puts one back; **Delete forever** removes it for good; **Empty trash** removes them all (each asks first). Anything left in the trash is deleted automatically after 30 days. Deleting a note anywhere else shows **Undo** for a few seconds.
-- **Graph** draws notes as blazes, connected by links, tags, sites and repos. Click anything to go to it.
+- **Graph** is a map of your notes: markers in each type's colour, joined by links, and by the tags, sites and repos they share. Point at a note to light up what it's connected to; click it to open it beside the map; click a tag, site or repo to search for it. Zoom with the buttons or the mouse wheel.
 - **Settings**: change password, sign out, light or dark theme, delete account.
 
 **On Android**, open the address in Chrome and choose **Add to home screen**. Cairn then works like an app, and shows up when you **Share** from other apps: share a link or some text, and it opens filled in, ready to save. Notes you save without a connection wait on the phone and are sent when it's back online.
