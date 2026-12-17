@@ -27,6 +27,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.3",
     "@lezer/highlight": "^1.2.5",
+    "d3-force-3d": "^3.0.8",
     "dompurify": "^3.5.1",
     "force-graph": "^1.52.1",
     "idb-keyval": "^6.3.0",
