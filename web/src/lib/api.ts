@@ -191,6 +191,7 @@ async function request<T>(
   body?: unknown,
   timeoutMs = 90_000,
   server = serverUrl(),
+  keepalive = false,
 ): Promise<T> {
   const headers: Record<string, string> = {};
   const token = read(KEYS.token);
@@ -201,6 +202,7 @@ async function request<T>(
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
+    keepalive,
   });
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
@@ -232,8 +234,9 @@ export const api = {
     request<Hit[]>('GET', `/api/notes?q=${q(query)}&order=${order}&limit=${limit}`),
   get: (id: string) => request<NoteDto>('GET', `/api/notes/${q(id)}`),
   create: (note: NoteInput, timeoutMs?: number) => request<NoteDto>('POST', '/api/notes', note, timeoutMs),
-  update: (id: string, patch: NotePatch, version?: number) =>
-    request<NoteDto>('PATCH', `/api/notes/${q(id)}`, { ...patch, version }),
+  /** `keepalive` lets the request finish after the page has closed. */
+  update: (id: string, patch: NotePatch, version?: number, keepalive = false) =>
+    request<NoteDto>('PATCH', `/api/notes/${q(id)}`, { ...patch, version }, 90_000, serverUrl(), keepalive),
   /** Move to the trash. */
   trash: (id: string) => request<void>('DELETE', `/api/notes/${q(id)}`),
   trashed: () => request<Hit[]>('GET', '/api/trash'),

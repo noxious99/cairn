@@ -2,7 +2,11 @@
   import { api, type TagCount } from './lib/api';
   import Login from './lib/Login.svelte';
   import { onQueueChange, startFlushing } from './lib/queue';
-  import { counts, go, route, session } from './lib/state.svelte';
+  import Icon from './lib/Icon.svelte';
+  import Shortcuts from './lib/Shortcuts.svelte';
+  import { GO, KEYS, typingIn } from './lib/shortcuts';
+  import { counts, go, peek, peeked, route, selection, session } from './lib/state.svelte';
+  import { tip } from './lib/tip';
   import Toasts from './lib/Toasts.svelte';
   import Inbox from './views/Inbox.svelte';
   import NewNote from './views/NewNote.svelte';
@@ -57,16 +61,82 @@
     if (search.trim()) go(`#/search?q=${encodeURIComponent(search.trim())}`);
   }
 
+  let help = $state(false);
+  let afterG = false;
+  let gTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const peekId = $derived(peeked());
+
+  /** Rows in the list on screen, top to bottom. */
+  const rows = () => [...document.querySelectorAll<HTMLElement>('main [data-row]')];
+  const selectedRow = () =>
+    selection.id ? document.querySelector<HTMLElement>(`main [data-row="${CSS.escape(selection.id)}"]`) : null;
+
+  /** ↑/↓: move the highlight; with the panel open, the panel follows. */
+  function moveSelection(step: number) {
+    const list = rows();
+    if (!list.length) return false;
+    const at = list.findIndex((r) => r.dataset.row === (peekId ?? selection.id));
+    const next = list[at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + step))];
+    selection.id = next.dataset.row!;
+    next.scrollIntoView({ block: 'nearest' });
+    if (peekId) peek(selection.id);
+    return true;
+  }
+
+  // Sorting keys press the selected row's own buttons.
+  const rowActions: Record<string, string> = {
+    [KEYS.keep]: 'active',
+    [KEYS.done]: 'done',
+    [KEYS.archive]: 'archived',
+    [KEYS.inbox]: 'inbox',
+    [KEYS.trash]: 'trash',
+    [KEYS.kind]: 'kind',
+    [KEYS.rename]: 'rename',
+  };
+
   function keydown(e: KeyboardEvent) {
-    const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
-      || (e.target as HTMLElement)?.isContentEditable;
-    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === '/') {
-      e.preventDefault();
-      searchBox?.focus();
-    } else if (e.key === 'n') {
-      e.preventDefault();
-      go('#/new');
+    if (e.defaultPrevented || typingIn(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const handled = () => e.preventDefault();
+
+    if (afterG) {
+      afterG = false;
+      clearTimeout(gTimer);
+      if (GO[e.key]) return (handled(), go(GO[e.key].hash));
+    }
+    if (e.key === KEYS.help) return (handled(), (help = true));
+    if (e.key === KEYS.search) return (handled(), searchBox?.focus());
+    if (route.name === 'review') return; // Review has its own keys
+    if (e.key === 'g') {
+      afterG = true;
+      gTimer = setTimeout(() => (afterG = false), 1200);
+      return handled();
+    }
+    if (e.key === KEYS.newNote) return (handled(), go('#/new'));
+    if (e.key === KEYS.down || e.key === KEYS.up) {
+      if (moveSelection(e.key === KEYS.down ? 1 : -1)) handled();
+      return;
+    }
+    const row = selectedRow();
+    if (!row) return;
+    if (e.key === KEYS.open) {
+      handled();
+      if (e.shiftKey) go(`#/note/${selection.id}`);
+      else peek(selection.id);
+    } else if (rowActions[e.key]) {
+      handled();
+      const next = rowActions[e.key] !== 'kind' && rowActions[e.key] !== 'rename';
+      const neighbour = next ? (row.nextElementSibling ?? row.previousElementSibling) as HTMLElement | null : null;
+      row.querySelector<HTMLElement>(`[data-act="${rowActions[e.key]}"]`)?.click();
+      // If the row leaves the list, select the one that took its place.
+      if (neighbour?.dataset.row) {
+        queueMicrotask(() => {
+          if (!selectedRow()) {
+            selection.id = neighbour.dataset.row!;
+            if (peekId) peek(selection.id);
+          }
+        });
+      }
     }
   }
 
@@ -89,7 +159,7 @@
 {:else if route.name === 'quick'}
   <Quick />
 {:else}
-  <div class="shell">
+  <div class="shell" class:peeking={peekId}>
     <header class="top">
       <a class="wordmark" href="#/inbox" aria-label="Cairn, inbox">
         <svg viewBox="0 0 64 64" aria-hidden="true">
@@ -112,7 +182,10 @@
         />
         <kbd class="slash" aria-hidden="true">/</kbd>
       </form>
-      <a class="btn primary new" href="#/new">New note</a>
+      <a class="btn primary new" href="#/new">New note <kbd>N</kbd></a>
+      <button class="icon-btn help" use:tip={{ label: 'Keyboard shortcuts', key: KEYS.help }} onclick={() => (help = true)}>
+        <Icon name="keyboard" size="1.25rem" />
+      </button>
       <a class="settings-link btn quiet" href="#/settings" aria-label="Settings" title="Settings">
         {session.user.username}
       </a>
@@ -159,6 +232,12 @@
       {/key}
     </main>
 
+    {#if peekId}
+      <aside class="peek" aria-label="Note">
+        {#key peekId}<NoteView id={peekId} panel />{/key}
+      </aside>
+    {/if}
+
     <nav class="tabs" aria-label="Main">
       <a href="#/inbox" aria-current={route.name === 'inbox' ? 'page' : undefined}>Inbox{#if counts.inbox}<span class="count">{counts.inbox}</span>{/if}</a>
       <a href="#/search" aria-current={route.name === 'search' ? 'page' : undefined}>Search</a>
@@ -170,6 +249,7 @@
 {/if}
 
 <Toasts />
+<Shortcuts bind:open={help} />
 
 <style>
   .shell {
@@ -233,7 +313,17 @@
     display: none;
   }
   .settings-link {
+    margin-left: -0.5rem;
+  }
+  .help {
     margin-left: auto;
+  }
+  .new kbd {
+    font-size: 0.6875rem;
+    background: transparent;
+    border-color: color-mix(in srgb, var(--accent-ink) 40%, transparent);
+    color: inherit;
+    line-height: 1.3;
   }
   .rail {
     grid-area: rail;
@@ -312,10 +402,46 @@
     max-width: 34rem;
   }
   .main.fill {
-    padding-bottom: 1rem;
+    padding: 0;
   }
   .tabs {
     display: none;
+  }
+
+  /* The side panel: next to the list on wide screens, over it on narrower ones. */
+  .shell.peeking {
+    grid-template-columns: 13.5rem minmax(0, 1fr) clamp(24rem, 36vw, 38rem);
+    grid-template-areas: 'top top top' 'rail main peek';
+  }
+  .peek {
+    grid-area: peek;
+    position: sticky;
+    top: 3.6rem;
+    align-self: start;
+    height: calc(100dvh - 3.6rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--surface);
+    border-left: 1px solid var(--rule);
+  }
+  .peek :global(.view) {
+    max-width: none;
+  }
+  @media (max-width: 1100px) {
+    .shell.peeking {
+      grid-template-columns: 13.5rem minmax(0, 1fr);
+      grid-template-areas: 'top top' 'rail main';
+    }
+    .peek {
+      position: fixed;
+      right: 0;
+      bottom: 0;
+      z-index: 15;
+      width: min(34rem, calc(100vw - 3rem));
+      height: auto;
+      align-self: stretch;
+      box-shadow: -12px 0 32px rgb(0 0 0 / 0.16);
+    }
   }
 
   @media (max-width: 640px) {
@@ -333,8 +459,23 @@
     .wordmark span,
     .new,
     .slash,
+    .help,
     .rail {
       display: none;
+    }
+    .settings-link {
+      margin-left: auto;
+    }
+    .shell.peeking {
+      grid-template-columns: 1fr;
+      grid-template-areas: 'top' 'main';
+    }
+    .peek {
+      top: 0;
+      width: 100%;
+      z-index: 30;
+      border-left: 0;
+      box-shadow: none;
     }
     .settings-link {
       padding-inline: 0.4rem;
