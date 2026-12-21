@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Cairn",
-  "version": "0.1.0",
-  "description": "Save the text you selected, a link, or the whole page to Cairn.",
+  "version": "0.2.0",
+  "description": "Save the text you selected, a link, or the whole page to Cairn, or put a link on your Shelf.",
   "permissions": ["contextMenus", "storage", "activeTab", "scripting"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {

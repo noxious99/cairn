@@ -1,10 +1,13 @@
 // Right-click menu and the Alt+Shift+S shortcut: save straight away, show ✓ or ! on the icon.
+// "Put on Shelf" sends a link or page to the Shelf, to pick up on another device.
 import { call, noteFrom, selectionIn } from './cairn.js';
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({ id: 'selection', title: 'Save selection to Cairn', contexts: ['selection'] });
   chrome.contextMenus.create({ id: 'link', title: 'Save link to Cairn', contexts: ['link'] });
   chrome.contextMenus.create({ id: 'page', title: 'Save page to Cairn', contexts: ['page'] });
+  chrome.contextMenus.create({ id: 'shelf-link', title: 'Put link on Cairn Shelf', contexts: ['link'] });
+  chrome.contextMenus.create({ id: 'shelf-page', title: 'Put page on Cairn Shelf', contexts: ['page'] });
 });
 
 async function flash(tabId, ok, message) {
@@ -26,9 +29,22 @@ async function save(tab, note) {
   }
 }
 
+async function shelve(tab, item) {
+  try {
+    await call('POST', '/api/shelf', item);
+    await flash(tab.id, true, 'On the Shelf');
+  } catch (e) {
+    await flash(tab.id, false, e.message);
+  }
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab) return;
-  if (info.menuItemId === 'selection') {
+  if (info.menuItemId === 'shelf-link') {
+    void shelve(tab, { url: info.linkUrl, title: info.linkText || undefined });
+  } else if (info.menuItemId === 'shelf-page') {
+    void shelve(tab, { url: tab.url, title: tab.title });
+  } else if (info.menuItemId === 'selection') {
     void save(tab, noteFrom({ text: info.selectionText, url: tab.url, title: tab.title }));
   } else if (info.menuItemId === 'link') {
     void save(tab, noteFrom({ text: '', url: info.linkUrl, title: info.linkUrl, kind: 'snippet' }));
