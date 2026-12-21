@@ -200,6 +200,53 @@ pub struct SnoozeBody {
     pub days: Option<i64>,
 }
 
+// --------------------------------------------------------------------- shelf
+
+/// `POST /api/shelf`: a link or some text to put on the Shelf.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ShelfInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Something on the Shelf.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShelfItem {
+    pub id: String,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub text: String,
+    /// The device it was put there from, e.g. "web on Android".
+    pub from: Option<String>,
+    /// Put there from the device asking.
+    pub mine: bool,
+    pub created: DateTime<Utc>,
+}
+
+/// `GET /api/shelf` result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shelf {
+    /// Send it back as `rev` to wait for the next change.
+    pub rev: u64,
+    /// Newest first.
+    pub items: Vec<ShelfItem>,
+}
+
+/// `GET /api/shelf?rev=&wait=`
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ShelfParams {
+    /// The `rev` of the last answer; with `wait`, the request is held until it changes.
+    #[serde(default)]
+    pub rev: Option<u64>,
+    /// Seconds to wait for a change (at most 60).
+    #[serde(default)]
+    pub wait: Option<u64>,
+}
+
 /// `POST /api/import` result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportResult {
@@ -212,4 +259,85 @@ pub struct ImportResult {
 pub struct Health {
     pub ok: bool,
     pub version: String,
+}
+
+// -------------------------------------------------------------------- topics
+
+/// `GET /api/today?tz=<minutes>`: the stones on today's cairn.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Today {
+    /// Notes taken out of the inbox today.
+    pub sorted: u64,
+    /// Due notes snoozed, finished or put away today.
+    pub reviewed: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TodayParams {
+    /// Minutes to add to UTC for local time (UTC+6 is 360).
+    #[serde(default)]
+    pub tz: Option<i32>,
+}
+
+/// `GET /api/topics`: topics (the tags added to notes as chips) in their groups.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Topics {
+    pub groups: Vec<TopicGroup>,
+    /// Topics in no group yet, each with the group Cairn would put it in.
+    pub ungrouped: Vec<UngroupedTopic>,
+    /// `#words` written in notes' text that aren't topics, most used first.
+    pub hashtags: Vec<cairn_core::TagCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopicGroup {
+    pub name: String,
+    /// Notes with any topic in the group (archived ones left out).
+    pub count: u32,
+    pub tags: Vec<cairn_core::TagCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UngroupedTopic {
+    pub tag: String,
+    pub count: u32,
+    /// The group of the topics it's most often used with.
+    pub suggest: Option<String>,
+}
+
+/// `POST /api/topics/groups`
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct NewGroup {
+    pub name: String,
+}
+
+/// `PATCH /api/topics/groups/{name}`
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct RenameGroup {
+    pub name: String,
+}
+
+/// `PUT /api/topics/order`: group names, first to last.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct GroupOrder {
+    pub groups: Vec<String>,
+}
+
+/// `PUT /api/topics/tags/{tag}`: put a topic in a group, or none.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PlaceTopic {
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+/// `POST /api/topics/tags/{tag}/rename`: renaming to an existing topic merges them.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct RenameTopic {
+    pub to: String,
+}
+
+/// How many notes a topic change touched.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Changed {
+    pub notes: u64,
 }

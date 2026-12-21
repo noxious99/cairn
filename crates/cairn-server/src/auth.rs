@@ -120,11 +120,63 @@ impl LoginLimiter {
     }
 }
 
+/// Sessions checked recently, so a device that keeps asking (one waiting on the
+/// Shelf, say) doesn't touch the database each time, and an idle Neon can sleep.
+/// Signing out, changing the password and deleting the account drop entries at
+/// once; anything else is noticed within [`SESSION_CACHE_TTL`].
+#[derive(Default)]
+pub struct SessionCache {
+    entries: Mutex<HashMap<String, Cached>>,
+}
+
+struct Cached {
+    user: User,
+    device: Option<String>,
+    at: Instant,
+}
+
+const SESSION_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+
+impl SessionCache {
+    fn get(&self, token_hash: &str) -> Option<(User, Option<String>)> {
+        let map = self.entries.lock().expect("session cache lock");
+        map.get(token_hash)
+            .filter(|c| c.at.elapsed() < SESSION_CACHE_TTL)
+            .map(|c| (c.user.clone(), c.device.clone()))
+    }
+
+    fn put(&self, token_hash: &str, user: User, device: Option<String>) {
+        let mut map = self.entries.lock().expect("session cache lock");
+        map.retain(|_, c| c.at.elapsed() < SESSION_CACHE_TTL);
+        let at = Instant::now();
+        map.insert(token_hash.to_string(), Cached { user, device, at });
+    }
+
+    /// After signing out.
+    pub fn forget(&self, token_hash: &str) {
+        self.entries
+            .lock()
+            .expect("session cache lock")
+            .remove(token_hash);
+    }
+
+    /// Every session of a user except `keep` (after a password change), or all of
+    /// them (`keep: None`, after deleting the account).
+    pub fn forget_user(&self, user_id: &str, keep: Option<&str>) {
+        self.entries
+            .lock()
+            .expect("session cache lock")
+            .retain(|hash, c| c.user.id != user_id || Some(hash.as_str()) == keep);
+    }
+}
+
 /// The signed-in user, taken from the request's bearer token.
 /// Add it as a handler argument to require sign-in.
 pub struct AuthUser {
     pub user: User,
     pub token_hash: String,
+    /// What the session was signed in from, e.g. "Cairn desktop".
+    pub device: Option<String>,
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -140,12 +192,25 @@ impl FromRequestParts<AppState> for AuthUser {
             .filter(|t| !t.is_empty())
             .ok_or(ApiError::Unauthorized)?;
         let token_hash = token_hash(token);
-        let user = state
-            .db
-            .session_user(&token_hash)
-            .await?
-            .ok_or(ApiError::Unauthorized)?;
-        Ok(AuthUser { user, token_hash })
+        let (user, device) = match state.sessions.get(&token_hash) {
+            Some(found) => found,
+            None => {
+                let (user, device) = state
+                    .db
+                    .session_user(&token_hash)
+                    .await?
+                    .ok_or(ApiError::Unauthorized)?;
+                state
+                    .sessions
+                    .put(&token_hash, user.clone(), device.clone());
+                (user, device)
+            }
+        };
+        Ok(AuthUser {
+            user,
+            token_hash,
+            device,
+        })
     }
 }
 
@@ -189,6 +254,27 @@ mod tests {
         assert!(matches!(l.check("x"), Err(ApiError::TooManyAttempts)));
         l.succeeded("x");
         assert!(l.check("x").is_ok());
+    }
+
+    #[test]
+    fn session_cache_forgets_signed_out_sessions() {
+        let cache = SessionCache::default();
+        let user = |id: &str| User {
+            id: id.into(),
+            username: id.into(),
+        };
+        cache.put("a1", user("alice"), None);
+        cache.put("a2", user("alice"), Some("phone".into()));
+        cache.put("b1", user("bob"), None);
+        assert_eq!(cache.get("a2").unwrap().1.as_deref(), Some("phone"));
+
+        cache.forget_user("alice", Some("a2"));
+        assert!(cache.get("a1").is_none());
+        assert!(cache.get("a2").is_some());
+        cache.forget("a2");
+        assert!(cache.get("a2").is_none());
+        cache.forget_user("bob", None);
+        assert!(cache.get("b1").is_none());
     }
 
     #[test]

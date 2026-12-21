@@ -3,7 +3,7 @@
 //! is safe to run against your real Neon database. Skipped when no URL is set.
 
 use cairn_core::{NotePatch, Order, Query, Status};
-use cairn_server::api::NoteInput;
+use cairn_server::api::{NoteInput, ShelfInput};
 use cairn_server::auth;
 use cairn_server::db::Db;
 use cairn_server::error::ApiError;
@@ -42,9 +42,33 @@ async fn run(db: &Db, alice: &str, bob: &str) -> Result<(), ApiError> {
     let token = auth::new_token()?;
     db.create_session(alice, &auth::token_hash(&token), Some("test"))
         .await?;
-    let me = db.session_user(&auth::token_hash(&token)).await?.unwrap();
+    let (me, device) = db.session_user(&auth::token_hash(&token)).await?.unwrap();
     assert_eq!(me.id, alice);
+    assert_eq!(device.as_deref(), Some("test"));
     assert!(db.session_user("nope").await?.is_none());
+
+    // Shelf: shared by the user's devices, marked "mine" on the one that added it
+    let link = db
+        .shelve(
+            alice,
+            ShelfInput {
+                url: Some("https://docs.rs/tokio".into()),
+                title: Some("tokio".into()),
+                text: None,
+            },
+            "phone",
+            Some("web on Android"),
+        )
+        .await?;
+    assert!(link.mine);
+    let on_pc = db.shelf(alice, "desktop").await?;
+    assert_eq!(on_pc.len(), 1);
+    assert!(!on_pc[0].mine);
+    assert_eq!(on_pc[0].from.as_deref(), Some("web on Android"));
+    assert!(db.shelf(bob, "desktop").await?.is_empty());
+    assert!(!db.unshelve(bob, &link.id).await?);
+    assert!(db.unshelve(alice, &link.id).await?);
+    assert!(db.shelf(alice, "phone").await?.is_empty());
 
     // Notes, search, links
     let hub = db
@@ -181,6 +205,64 @@ async fn run(db: &Db, alice: &str, bob: &str) -> Result<(), ApiError> {
     assert_eq!(db.empty_trash(alice).await?, 1);
     assert_eq!(db.stats(alice).await?.trash, 0);
 
+    // Topics: chips only; hashtags in the text stay out until adopted
+    let parser = db
+        .create(
+            alice,
+            NoteInput {
+                body: "split the borrow #idea".into(),
+                tags: vec!["rust".into(), "cairn".into()],
+                ..NoteInput::default()
+            },
+        )
+        .await?;
+    db.create_group(alice, "Languages").await?;
+    db.create_group(alice, "Side projects").await?;
+    assert!(db.create_group(alice, "side  PROJECTS").await.is_err());
+    db.place_topic(alice, "rust", Some("Languages")).await?;
+    db.place_topic(alice, "cairn", Some("Side projects")).await?;
+    let topics = db.topics(alice).await?;
+    let names: Vec<&str> = topics.groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Languages", "Side projects"]);
+    assert_eq!(topics.groups[0].tags[0].tag, "rust");
+    assert!(topics.hashtags.iter().any(|h| h.tag == "idea"));
+    assert!(!topics.ungrouped.iter().any(|u| u.tag == "idea"));
+    let in_group = db
+        .search(alice, Query::parse("group:side-projects").unwrap(), Order::Recent, 10)
+        .await?;
+    assert_eq!(in_group.len(), 1);
+    assert_eq!(in_group[0].id, parser.id);
+    assert!(db.topics(bob).await?.groups.is_empty());
+
+    // Rename merges and keeps the group; adopting a hashtag makes it a topic
+    db.rename_topic(alice, "cairn", "rust").await?;
+    let note = db.get(alice, &parser.id).await?;
+    assert_eq!(note.meta.tags, ["rust"]);
+    assert_eq!(db.adopt_hashtag(alice, "idea").await?.notes, 1);
+    let topics = db.topics(alice).await?;
+    let idea = topics.ungrouped.iter().find(|u| u.tag == "idea").unwrap();
+    assert_eq!(idea.suggest.as_deref(), Some("Languages"));
+    db.delete_topic(alice, "idea").await?;
+    assert_eq!(db.get(alice, &parser.id).await?.body, "split the borrow #idea");
+    db.rename_group(alice, "Languages", "Code").await?;
+    assert_eq!(db.topics(alice).await?.groups[0].name, "Code");
+    db.delete_group(alice, "Side projects").await?;
+
+    // Today's cairn: sorting adds a stone
+    let before = db.today(alice, 360).await?.sorted;
+    db.update(
+        alice,
+        &parser.id,
+        NotePatch {
+            status: Some(Status::Active),
+            ..NotePatch::default()
+        },
+        None,
+    )
+    .await?;
+    assert_eq!(db.today(alice, 360).await?.sorted, before + 1);
+    assert_eq!(db.today(bob, 360).await?.sorted, 0);
+
     // Import never duplicates
     let batch = vec![NoteInput {
         body: "from keep".into(),
@@ -190,6 +272,6 @@ async fn run(db: &Db, alice: &str, bob: &str) -> Result<(), ApiError> {
     assert_eq!(db.import(alice, batch.clone()).await?.imported, 1);
     let again = db.import(alice, batch).await?;
     assert_eq!((again.imported, again.skipped), (0, 1));
-    assert_eq!(db.export(alice).await?.len(), 3);
+    assert_eq!(db.export(alice).await?.len(), 4);
     Ok(())
 }

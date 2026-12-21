@@ -8,6 +8,8 @@ pub mod auth;
 pub mod db;
 pub mod error;
 pub mod routes;
+pub mod shelf;
+pub mod topics;
 mod web;
 
 pub use routes::{AppState, ServerConfig, router};
@@ -39,9 +41,12 @@ pub fn database_url_from(env_file: &std::path::Path) -> Option<String> {
 
 /// Serve until Ctrl+C.
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::io::Result<()> {
+    let shelf = state.shelf.clone();
     axum::serve(listener, router(state))
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            // Devices waiting on the Shelf would otherwise hold shutdown up.
+            shelf.close();
         })
         .await
 }

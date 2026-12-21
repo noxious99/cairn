@@ -2,6 +2,7 @@
 //! session token and only ever touches that user's notes. Other paths serve the web UI.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, Query as UrlQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -13,13 +14,15 @@ use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::api::{
-    ChangePassword, CheckUsername, Credentials, DeleteAccount, Health, ImportResult, LimitParams,
-    NoteDto, NoteInput, SearchParams, Session, SnoozeBody, UpdateNote, User, UsernameStatus,
+    ChangePassword, Changed, CheckUsername, Credentials, DeleteAccount, GroupOrder, Health,
+    ImportResult, LimitParams, NewGroup, NoteDto, NoteInput, PlaceTopic, RenameGroup, RenameTopic,
+    SearchParams, Session, Shelf, ShelfInput, ShelfParams, SnoozeBody, Today, TodayParams, Topics,
+    UpdateNote, User, UsernameStatus,
 };
-use crate::auth::{self, AuthUser, LoginLimiter};
+use crate::auth::{self, AuthUser, LoginLimiter, SessionCache};
 use crate::db::Db;
 use crate::error::{ApiError, Result};
-use crate::web;
+use crate::{shelf, web};
 
 pub struct ServerConfig {
     /// Whether new accounts can be created (`CAIRN_SIGNUP=closed` turns it off).
@@ -31,6 +34,8 @@ pub struct AppState {
     pub db: Arc<Db>,
     pub config: Arc<ServerConfig>,
     pub limiter: Arc<LoginLimiter>,
+    pub sessions: Arc<SessionCache>,
+    pub shelf: Arc<shelf::Hub>,
 }
 
 impl AppState {
@@ -39,6 +44,8 @@ impl AppState {
             db: Arc::new(db),
             config: Arc::new(config),
             limiter: Arc::new(LoginLimiter::default()),
+            sessions: Arc::new(SessionCache::default()),
+            shelf: Arc::new(shelf::Hub::default()),
         }
     }
 }
@@ -68,6 +75,22 @@ pub fn router(state: AppState) -> Router {
         .route("/review", get(review))
         .route("/graph", get(graph))
         .route("/tags", get(tags))
+        .route("/today", get(today))
+        .route("/topics", get(topics))
+        .route("/topics/order", axum::routing::put(order_groups))
+        .route("/topics/groups", post(create_group))
+        .route(
+            "/topics/groups/{name}",
+            axum::routing::patch(rename_group).delete(delete_group),
+        )
+        .route(
+            "/topics/tags/{tag}",
+            axum::routing::put(place_topic).delete(delete_topic),
+        )
+        .route("/topics/tags/{tag}/rename", post(rename_topic))
+        .route("/topics/hashtags/{tag}", post(adopt_hashtag))
+        .route("/shelf", get(shelf_items).post(shelve))
+        .route("/shelf/{id}", axum::routing::delete(unshelve))
         .route("/import", post(import))
         .route("/export", get(export))
         .fallback(|| async { ApiError::NotFound("no such endpoint".into()) });
@@ -166,6 +189,7 @@ async fn login(State(state): State<AppState>, Json(c): Json<Credentials>) -> Res
 
 async fn logout(State(state): State<AppState>, auth: AuthUser) -> Result<StatusCode> {
     state.db.delete_session(&auth.token_hash).await?;
+    state.sessions.forget(&auth.token_hash);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -189,6 +213,9 @@ async fn change_password(
         .db
         .delete_other_sessions(&auth.user.id, &auth.token_hash)
         .await?;
+    state
+        .sessions
+        .forget_user(&auth.user.id, Some(&auth.token_hash));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -203,6 +230,7 @@ async fn delete_account(
         return Err(ApiError::BadLogin);
     }
     state.db.delete_user(&auth.user.id).await?;
+    state.sessions.forget_user(&auth.user.id, None);
     tracing::info!("deleted account: {}", auth.user.username);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -350,6 +378,190 @@ async fn tags(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Vec<
     Ok(Json(state.db.tags(&auth.user.id).await?))
 }
 
+// -------------------------------------------------------------------- topics
+
+/// Notes sorted and reviewed today, where the person is (`tz`: minutes east of UTC).
+async fn today(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    UrlQuery(params): UrlQuery<TodayParams>,
+) -> Result<Json<Today>> {
+    let tz = params.tz.unwrap_or(0).clamp(-14 * 60, 14 * 60);
+    Ok(Json(state.db.today(&auth.user.id, tz).await?))
+}
+
+async fn topics(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Topics>> {
+    Ok(Json(state.db.topics(&auth.user.id).await?))
+}
+
+async fn create_group(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<NewGroup>,
+) -> Result<StatusCode> {
+    state.db.create_group(&auth.user.id, &body.name).await?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn rename_group(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(name): Path<String>,
+    Json(body): Json<RenameGroup>,
+) -> Result<StatusCode> {
+    state
+        .db
+        .rename_group(&auth.user.id, &name, &body.name)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_group(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(name): Path<String>,
+) -> Result<StatusCode> {
+    state.db.delete_group(&auth.user.id, &name).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn order_groups(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<GroupOrder>,
+) -> Result<StatusCode> {
+    state.db.order_groups(&auth.user.id, &body.groups).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn place_topic(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(tag): Path<String>,
+    Json(body): Json<PlaceTopic>,
+) -> Result<StatusCode> {
+    state
+        .db
+        .place_topic(&auth.user.id, &tag, body.group.as_deref())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn rename_topic(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(tag): Path<String>,
+    Json(body): Json<RenameTopic>,
+) -> Result<Json<Changed>> {
+    Ok(Json(
+        state.db.rename_topic(&auth.user.id, &tag, &body.to).await?,
+    ))
+}
+
+async fn delete_topic(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(tag): Path<String>,
+) -> Result<Json<Changed>> {
+    Ok(Json(state.db.delete_topic(&auth.user.id, &tag).await?))
+}
+
+/// Make a `#hashtag` written in notes' text into a topic on those notes.
+async fn adopt_hashtag(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(tag): Path<String>,
+) -> Result<Json<Changed>> {
+    Ok(Json(state.db.adopt_hashtag(&auth.user.id, &tag).await?))
+}
+
+// --------------------------------------------------------------------- shelf
+
+/// The Shelf. With `rev` (from the last answer) and `wait`, holds the request
+/// until the Shelf changes or `wait` seconds pass (then 204 No Content).
+async fn shelf_items(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    UrlQuery(params): UrlQuery<ShelfParams>,
+) -> Result<Response> {
+    let mut rx = state.shelf.subscribe(&auth.user.id);
+    let current = *rx.borrow_and_update();
+    if params.rev == Some(current) {
+        let wait = Duration::from_secs(params.wait.unwrap_or(0)).min(shelf::MAX_WAIT);
+        let changed = tokio::select! {
+            r = tokio::time::timeout(wait, rx.changed()) => r.is_ok(),
+            () = state.shelf.closed() => false,
+        };
+        if !changed {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+    }
+    // Read the counter before the items: a change in between makes the next
+    // request answer at once rather than being missed.
+    let rev = *rx.borrow_and_update();
+    let items = state.db.shelf(&auth.user.id, &auth.token_hash).await?;
+    Ok(Json(Shelf { rev, items }).into_response())
+}
+
+async fn shelve(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(input): Json<ShelfInput>,
+) -> Result<Response> {
+    let input = clean_shelf_input(input)?;
+    let item = state
+        .db
+        .shelve(
+            &auth.user.id,
+            input,
+            &auth.token_hash,
+            auth.device.as_deref(),
+        )
+        .await?;
+    state.shelf.changed(&auth.user.id);
+    Ok((StatusCode::CREATED, Json(item)).into_response())
+}
+
+/// Take an item off the Shelf. Fine if another device already did.
+async fn unshelve(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    if state.db.unshelve(&auth.user.id, &id).await? {
+        state.shelf.changed(&auth.user.id);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Trim, move a lone link out of the text, and refuse anything that isn't an
+/// http(s) link or is too big.
+fn clean_shelf_input(input: ShelfInput) -> Result<ShelfInput> {
+    let tidy = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut url = tidy(input.url);
+    let mut text = tidy(input.text);
+    let title = tidy(input.title).map(|t| t.chars().take(300).collect());
+    if url.is_none() && text.as_deref().is_some_and(shelf::is_web_link) {
+        url = text.take();
+    }
+    if let Some(u) = &url
+        && (!shelf::is_web_link(u) || u.len() > 4096)
+    {
+        return Err(ApiError::BadRequest(
+            "only http and https links can go on the Shelf".into(),
+        ));
+    }
+    if text.as_ref().is_some_and(|t| t.len() > shelf::MAX_TEXT) {
+        return Err(ApiError::BadRequest(
+            "that's too long for the Shelf; save it as a note instead".into(),
+        ));
+    }
+    if url.is_none() && text.is_none() {
+        return Err(ApiError::BadRequest("nothing to put on the Shelf".into()));
+    }
+    Ok(ShelfInput { url, title, text })
+}
+
 async fn import(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -365,4 +577,35 @@ async fn import(
 
 async fn export(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Vec<NoteDto>>> {
     Ok(Json(state.db.export(&auth.user.id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(url: Option<&str>, text: Option<&str>) -> ShelfInput {
+        ShelfInput {
+            url: url.map(Into::into),
+            title: None,
+            text: text.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn shelf_input_is_tidied_and_checked() {
+        let lone = clean_shelf_input(input(None, Some("  https://docs.rs/tokio \n"))).unwrap();
+        assert_eq!(lone.url.as_deref(), Some("https://docs.rs/tokio"));
+        assert_eq!(lone.text, None);
+
+        let text = clean_shelf_input(input(Some(""), Some("call Sam at 5"))).unwrap();
+        assert_eq!(
+            (text.url, text.text.as_deref()),
+            (None, Some("call Sam at 5"))
+        );
+
+        assert!(clean_shelf_input(input(Some("javascript:alert(1)"), None)).is_err());
+        assert!(clean_shelf_input(input(None, Some("   "))).is_err());
+        let huge = "x".repeat(shelf::MAX_TEXT + 1);
+        assert!(clean_shelf_input(input(None, Some(&huge))).is_err());
+    }
 }

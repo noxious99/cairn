@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! borrow checker "exact phrase" -excluded
-//! kind:fix  status:inbox  is:done  is:due  tag:rust  #rust  repo:my-project
+//! kind:fix  status:inbox  is:done  is:due  tag:rust  #rust  group:languages  repo:my-project
 //! from:claude  from:docs.rs  p:2  before:2026-11-01  after:2026-10-01
 //! ```
 //! Unknown `key:value` words are searched as text.
@@ -38,6 +38,9 @@ pub struct Query {
     pub after: Option<NaiveDate>,
     /// Only notes due for review on this day (`is:due`).
     pub due: Option<NaiveDate>,
+    /// Only notes with a topic in this group (`group:side-projects`), as a slug:
+    /// lower case, spaces as `-`.
+    pub group: Option<String>,
 }
 
 struct Token {
@@ -138,6 +141,7 @@ impl Query {
             "status" | "is" | "s" => self.status = Some(value.parse()?),
             "tag" | "t" => self.tags.push(crate::links::normalize_tag(value)),
             "repo" => self.repo = Some(value.to_string()),
+            "group" | "g" => self.group = Some(group_slug(value)),
             "from" => {
                 self.from = Some(match value.parse::<SourceType>() {
                     Ok(t) => SourceFilter::Type(t),
@@ -191,6 +195,14 @@ impl Query {
     }
 }
 
+/// How a group name is written in `group:` searches: "Side projects" is `side-projects`.
+pub fn group_slug(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +222,14 @@ mod tests {
             q.fts_expr().unwrap(),
             r#""borrow"* "two words" "error:foo"* NOT "unsafe""#
         );
+    }
+
+    #[test]
+    fn group_filter_takes_a_slug() {
+        let q = Query::parse("group:Side-Projects borrow").unwrap();
+        assert_eq!(q.group.as_deref(), Some("side-projects"));
+        assert_eq!(group_slug("  Side   projects "), "side-projects");
+        assert!(q.has_text());
     }
 
     #[test]

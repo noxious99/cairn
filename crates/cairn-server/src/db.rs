@@ -1,4 +1,5 @@
-//! Postgres (Neon): users, sessions, and each user's notes.
+//! Postgres (Neon): users, sessions, each user's notes, their topic groups, the
+//! day's sorting and reviewing, and their Shelf.
 //!
 //! Every note query is scoped by `user_id`; a user can never see another's notes.
 //! Deleting a note moves it to the trash (`deleted_at`); trashed notes are purged
@@ -20,8 +21,9 @@ use chrono::{DateTime, Duration as Days, NaiveDate, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{PgExecutor, PgPool, Postgres, QueryBuilder, Row};
 
-use crate::api::{ImportResult, NoteDto, NoteInput, User};
+use crate::api::{ImportResult, NoteDto, NoteInput, ShelfInput, ShelfItem, Today, User};
 use crate::error::{ApiError, Result};
+use crate::shelf;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -77,6 +79,37 @@ CREATE INDEX IF NOT EXISTS notes_links ON notes USING GIN (links);
 CREATE INDEX IF NOT EXISTS notes_all_tags ON notes USING GIN (all_tags);
 CREATE UNIQUE INDEX IF NOT EXISTS notes_user_imported ON notes (user_id, imported)
     WHERE imported IS NOT NULL;
+CREATE TABLE IF NOT EXISTS shelf (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    url          TEXT,
+    title        TEXT,
+    body         TEXT NOT NULL DEFAULT '',
+    from_session TEXT,                     -- token hash of the device that added it
+    from_device  TEXT,
+    created      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS shelf_user ON shelf (user_id, created DESC);
+CREATE TABLE IF NOT EXISTS activity (                -- one row per stone on today's cairn
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    what    TEXT NOT NULL                            -- sorted | reviewed
+);
+CREATE INDEX IF NOT EXISTS activity_user ON activity (user_id, at);
+CREATE TABLE IF NOT EXISTS tag_groups (
+    user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name     TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, name)
+);
+CREATE TABLE IF NOT EXISTS tag_group_members (       -- a topic is in at most one group
+    user_id    TEXT NOT NULL,
+    tag        TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    PRIMARY KEY (user_id, tag),
+    FOREIGN KEY (user_id, group_name) REFERENCES tag_groups (user_id, name)
+        ON DELETE CASCADE ON UPDATE CASCADE
+);
 "#;
 
 /// `array_to_string` isn't marked immutable, so it can't feed a generated column.
@@ -87,7 +120,8 @@ CREATE OR REPLACE FUNCTION array_to_string_immutable(text[]) RETURNS text
 "#;
 
 /// Columns of `notes` needed to rebuild a [`Note`].
-const NOTE_COLUMNS: &str = "n.id, n.version, n.title, n.body, n.kind, n.status, n.priority,
+pub(crate) const NOTE_COLUMNS: &str =
+    "n.id, n.version, n.title, n.body, n.kind, n.status, n.priority,
     n.tags, n.created, n.updated, n.resurface, n.reviews, n.source_type, n.source_url,
     n.source_title, n.source_repo, n.source_branch, n.imported";
 
@@ -99,14 +133,14 @@ const HIT_COLUMNS: &str = "n.id, n.title, n.kind, n.status, n.priority, n.create
        AND n.title_lc = ANY(o.links) AND o.id <> n.id) AS backlinks";
 
 pub struct Db {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
 }
 
 fn parse_or_default<T: std::str::FromStr + Default>(s: String) -> T {
     s.parse().unwrap_or_default()
 }
 
-fn note_from_row(r: &PgRow) -> (Note, i32) {
+pub(crate) fn note_from_row(r: &PgRow) -> (Note, i32) {
     let meta = Frontmatter {
         id: r.get("id"),
         title: r.get("title"),
@@ -202,7 +236,7 @@ fn due_cutoff(today: NaiveDate) -> NaiveDate {
 }
 
 /// Write every column of a note (insert, or full update of the same user's note).
-async fn save<'e>(
+pub(crate) async fn save<'e>(
     exec: impl PgExecutor<'e>,
     user_id: &str,
     note: &Note,
@@ -296,8 +330,16 @@ impl Db {
         Ok(db)
     }
 
-    /// Purge notes trashed over 30 days ago and sessions unused for 180 days.
+    /// Purge notes trashed over 30 days ago, sessions unused for 180 days,
+    /// Shelf items older than a week and the day counts from before yesterday.
     pub async fn cleanup(&self) -> Result<()> {
+        sqlx::query("DELETE FROM activity WHERE at < now() - interval '3 days'")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM shelf WHERE created < now() - make_interval(days => $1)")
+            .bind(shelf::KEEP_DAYS)
+            .execute(&self.pool)
+            .await?;
         sqlx::query("DELETE FROM notes WHERE deleted_at < now() - interval '30 days'")
             .execute(&self.pool)
             .await?;
@@ -397,22 +439,26 @@ impl Db {
         Ok(())
     }
 
-    /// The user a session token belongs to, refreshing `last_used` now and then.
-    pub async fn session_user(&self, token_hash: &str) -> Result<Option<User>> {
+    /// The user a session token belongs to and the device it was made on,
+    /// refreshing `last_used` now and then.
+    pub async fn session_user(&self, token_hash: &str) -> Result<Option<(User, Option<String>)>> {
         let row = sqlx::query(
             "WITH touched AS (
                  UPDATE sessions SET last_used = now()
                  WHERE token_hash = $1 AND last_used < now() - interval '10 minutes'
              )
-             SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
+             SELECT u.id, u.username, s.device FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|r| User {
-            id: r.get(0),
-            username: r.get(1),
+        Ok(row.map(|r| {
+            let user = User {
+                id: r.get(0),
+                username: r.get(1),
+            };
+            (user, r.get(2))
         }))
     }
 
@@ -577,6 +623,13 @@ impl Db {
             note.meta.updated = cairn_core::note::now();
             version += 1;
             save(&mut *tx, user_id, &note, version).await?;
+            if let Some(stone) = review::stone(&before, &note, review::today()) {
+                sqlx::query("INSERT INTO activity (user_id, what) VALUES ($1, $2)")
+                    .bind(user_id)
+                    .bind(stone.as_str())
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
         tx.commit().await?;
         self.dto(user_id, note, version).await
@@ -722,6 +775,15 @@ impl Db {
                 .push_bind(tag.clone())
                 .push(" = ANY(n.all_tags)");
         }
+        if let Some(slug) = &q.group {
+            b.push(
+                " AND n.tags && ARRAY(SELECT m.tag FROM tag_group_members m
+                   WHERE m.user_id = n.user_id
+                     AND lower(regexp_replace(trim(m.group_name), '\\s+', '-', 'g')) = ",
+            )
+            .push_bind(slug.clone())
+            .push(")");
+        }
         if let Some(repo) = &q.repo {
             b.push(" AND n.source_repo ILIKE ")
                 .push_bind(format!("%{repo}%"));
@@ -819,6 +881,27 @@ impl Db {
             .collect())
     }
 
+    /// Notes sorted and reviewed since midnight where the person is.
+    /// `utc_offset_min`: minutes to add to UTC for their local time (UTC+6 is 360).
+    pub async fn today(&self, user_id: &str, utc_offset_min: i32) -> Result<Today> {
+        let r = sqlx::query(
+            "SELECT count(*) FILTER (WHERE what = 'sorted'),
+                    count(*) FILTER (WHERE what = 'reviewed')
+             FROM activity
+             WHERE user_id = $1 AND at >= (
+                 date_trunc('day', (now() AT TIME ZONE 'UTC') + make_interval(mins => $2))
+                 - make_interval(mins => $2)) AT TIME ZONE 'UTC'",
+        )
+        .bind(user_id)
+        .bind(utc_offset_min)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Today {
+            sorted: r.get::<i64, _>(0) as u64,
+            reviewed: r.get::<i64, _>(1) as u64,
+        })
+    }
+
     pub async fn stats(&self, user_id: &str) -> Result<Stats> {
         let today = review::today();
         let r = sqlx::query(
@@ -841,6 +924,68 @@ impl Db {
             due: r.get::<i64, _>(2) as u64,
             trash: r.get::<i64, _>(3) as u64,
         })
+    }
+
+    // --------------------------------------------------------------- shelf
+
+    /// Put an item on the user's Shelf. Already checked by the caller.
+    pub async fn shelve(
+        &self,
+        user_id: &str,
+        input: ShelfInput,
+        session: &str,
+        device: Option<&str>,
+    ) -> Result<ShelfItem> {
+        let id = ulid::Ulid::generate().to_string();
+        let row = sqlx::query(
+            "INSERT INTO shelf (id, user_id, url, title, body, from_session, from_device)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             RETURNING id, url, title, body, from_device, true AS mine, created",
+        )
+        .bind(&id)
+        .bind(user_id)
+        .bind(input.url)
+        .bind(input.title)
+        .bind(input.text.unwrap_or_default())
+        .bind(session)
+        .bind(device)
+        .fetch_one(&self.pool)
+        .await?;
+        sqlx::query(
+            "DELETE FROM shelf WHERE user_id = $1 AND id NOT IN (
+                 SELECT id FROM shelf WHERE user_id = $1 ORDER BY created DESC LIMIT $2)",
+        )
+        .bind(user_id)
+        .bind(shelf::MAX_ITEMS)
+        .execute(&self.pool)
+        .await?;
+        Ok(shelf_item_from_row(&row))
+    }
+
+    /// The user's Shelf, newest first. `session` marks the items added from it.
+    pub async fn shelf(&self, user_id: &str, session: &str) -> Result<Vec<ShelfItem>> {
+        let rows = sqlx::query(
+            "SELECT id, url, title, body, from_device, from_session = $2 AS mine, created
+             FROM shelf
+             WHERE user_id = $1 AND created > now() - make_interval(days => $3)
+             ORDER BY created DESC",
+        )
+        .bind(user_id)
+        .bind(session)
+        .bind(shelf::KEEP_DAYS)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(shelf_item_from_row).collect())
+    }
+
+    /// Take an item off the Shelf. Returns whether it was still there.
+    pub async fn unshelve(&self, user_id: &str, id: &str) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM shelf WHERE user_id = $1 AND id = $2")
+            .bind(user_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// Every note (including archived), for export.
@@ -867,6 +1012,18 @@ impl Db {
                 }
             })
             .collect())
+    }
+}
+
+fn shelf_item_from_row(r: &PgRow) -> ShelfItem {
+    ShelfItem {
+        id: r.get("id"),
+        url: r.get("url"),
+        title: r.get("title"),
+        text: r.get("body"),
+        from: r.get("from_device"),
+        mine: r.get::<Option<bool>, _>("mine").unwrap_or(false),
+        created: r.get("created"),
     }
 }
 
