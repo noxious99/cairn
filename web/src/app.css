@@ -6,6 +6,7 @@
 :root {
   --page: #e6e9e6;
   --surface: #f4f6f3;
+  --raised: #ffffff;
   --sunk: #dde1dd;
   --ink: #1e2b30;
   --muted: #5f6b67;
@@ -13,6 +14,8 @@
   --accent: #1f5f8b;
   --accent-ink: #f4f6f3;
   --danger: #b3382a;
+  --ok: #2e7d4f;
+  --warn: #a5790f;
   --mark: #f2d98a;
   --focus: #1f5f8b;
 
@@ -25,25 +28,36 @@
 
   --stone: #9aa49f;
   --stone-on: #1e2b30;
+  /* The cairn on Home: three stone tones and the shadow under each. */
+  --stone-1: #9aa49f;
+  --stone-2: #87918c;
+  --stone-3: #a9b2ad;
+  --stone-shade: #6b7570;
 
   --font: 'Overpass', system-ui, sans-serif;
+  /* Headings and counts: narrow, like the lettering on a trail sign. */
+  --display: 'DINish Condensed', 'Overpass', system-ui, sans-serif;
   --mono: 'Overpass Mono', ui-monospace, monospace;
-  --radius: 3px;
+  --radius: 7px;
+  --radius-lg: 12px;
   --measure: 72ch;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --page: #172024;
-    --surface: #1e2a2f;
-    --sunk: #141b1e;
-    --ink: #dce3df;
-    --muted: #93a09b;
-    --rule: #2f3d42;
+    --page: #12181b;
+    --surface: #182125;
+    --raised: #222c31;
+    --sunk: #0e1416;
+    --ink: #e2e8e4;
+    --muted: #8d9a95;
+    --rule: #2a363b;
     --accent: #6aa9d8;
-    --accent-ink: #10181b;
+    --accent-ink: #0e1518;
     --danger: #e0705f;
+    --ok: #4c9a6c;
+    --warn: #e0b53a;
     --mark: #5c4a12;
     --focus: #6aa9d8;
     --blaze-note: #e9ece8;
@@ -53,21 +67,28 @@
     --blaze-todo: #d4574a;
     --blaze-edge: rgba(0, 0, 0, 0.5);
     --stone: #4d5b58;
-    --stone-on: #dce3df;
+    --stone-on: #e2e8e4;
+    --stone-1: #5d6a66;
+    --stone-2: #4b5754;
+    --stone-3: #6c7a75;
+    --stone-shade: #2c3533;
     color-scheme: dark;
   }
 }
 
 :root[data-theme='dark'] {
-  --page: #172024;
-  --surface: #1e2a2f;
-  --sunk: #141b1e;
-  --ink: #dce3df;
-  --muted: #93a09b;
-  --rule: #2f3d42;
+  --page: #12181b;
+  --surface: #182125;
+  --raised: #222c31;
+  --sunk: #0e1416;
+  --ink: #e2e8e4;
+  --muted: #8d9a95;
+  --rule: #2a363b;
   --accent: #6aa9d8;
-  --accent-ink: #10181b;
+  --accent-ink: #0e1518;
   --danger: #e0705f;
+  --ok: #4c9a6c;
+  --warn: #e0b53a;
   --mark: #5c4a12;
   --focus: #6aa9d8;
   --blaze-note: #e9ece8;
@@ -77,7 +98,11 @@
   --blaze-todo: #d4574a;
   --blaze-edge: rgba(0, 0, 0, 0.5);
   --stone: #4d5b58;
-  --stone-on: #dce3df;
+  --stone-on: #e2e8e4;
+  --stone-1: #5d6a66;
+  --stone-2: #4b5754;
+  --stone-3: #6c7a75;
+  --stone-shade: #2c3533;
   color-scheme: dark;
 }
 
@@ -108,15 +133,19 @@ h3 {
   margin: 0;
 }
 
-/* Type scale: 13 / 16 / 20 / 26 / 34 */
+/* Type scale: 13 / 16 / 20 / 26 / 44. Page and section headings are set in the
+   narrow display face; everything else in Overpass. */
 h1 {
-  font-size: 1.625rem;
-  font-weight: 800;
-  letter-spacing: -0.01em;
+  font-family: var(--display);
+  font-size: 2.25rem;
+  font-weight: 700;
+  line-height: 1.05;
 }
 h2 {
-  font-size: 1.25rem;
+  font-family: var(--display);
+  font-size: 1.625rem;
   font-weight: 700;
+  line-height: 1.1;
 }
 h3 {
   font-size: 1rem;
@@ -174,6 +203,23 @@ mark {
 
 .small {
   font-size: 0.8125rem;
+}
+
+/* A spinner for buttons and fields that are busy. */
+.spinner {
+  display: inline-block;
+  flex: none;
+  width: 0.95em;
+  height: 0.95em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .sr-only {
