@@ -3,6 +3,7 @@
   import { api, type Hit } from '../lib/api';
   import Capture from '../lib/Capture.svelte';
   import NoteRow from '../lib/NoteRow.svelte';
+  import Skeleton from '../lib/Skeleton.svelte';
   import { counts, fail } from '../lib/state.svelte';
 
   let hits = $state<Hit[]>([]);
@@ -28,7 +29,9 @@
     {#if hits.length}<span class="muted">{hits.length}</span>{/if}
   </header>
 
-  {#if loaded && hits.length === 0}
+  {#if !loaded}
+    <Skeleton rows={5} label="Loading the inbox" />
+  {:else if hits.length === 0}
     <p class="empty">
       Inbox is clear. New notes wait here until you keep, finish or archive them.
     </p>

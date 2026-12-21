@@ -114,6 +114,38 @@ export interface Graph {
   edges: { source: string; target: string; kind: 'link' | 'tag' | 'site' | 'repo' }[];
 }
 
+/** Something on the Shelf: in transit between your devices, gone after 7 days. */
+export interface ShelfItem {
+  id: string;
+  url: string | null;
+  title: string | null;
+  text: string;
+  /** The device it was put there from, e.g. "web on Android". */
+  from: string | null;
+  /** Put there from this device. */
+  mine: boolean;
+  created: string;
+}
+
+export interface ShelfInput {
+  url?: string;
+  title?: string;
+  text?: string;
+}
+
+export interface Today {
+  sorted: number;
+  reviewed: number;
+}
+
+/** Topics (tags added as chips) in their groups. */
+export interface Topics {
+  groups: { name: string; count: number; tags: TagCount[] }[];
+  ungrouped: { tag: string; count: number; suggest: string | null }[];
+  /** #words written in notes' text that aren't topics. */
+  hashtags: TagCount[];
+}
+
 export interface UsernameStatus {
   exists: boolean;
   valid: boolean;
@@ -180,6 +212,34 @@ export function isUnreachable(e: unknown): boolean {
   return !(e instanceof ApiError);
 }
 
+// ------------------------------------------------------------ waking server
+// A request still unanswered after a few seconds usually means the server is
+// asleep (Render's free plan) and starting up. Pages show that, so a wait never
+// looks like a hang. Long polls are left out: they wait on purpose.
+
+const SLOW_MS = 2_500;
+let inFlight = 0;
+let slowTimer: ReturnType<typeof setTimeout> | undefined;
+let netListener: (waking: boolean) => void = () => {};
+
+export function onWaking(f: (waking: boolean) => void) {
+  netListener = f;
+}
+
+function started() {
+  inFlight++;
+  if (!slowTimer) slowTimer = setTimeout(() => netListener(true), SLOW_MS);
+}
+
+function finished(answered: boolean) {
+  inFlight = Math.max(0, inFlight - 1);
+  if (answered || inFlight === 0) {
+    clearTimeout(slowTimer);
+    slowTimer = undefined;
+    if (answered) netListener(false);
+  }
+}
+
 let onSignedOut: () => void = () => {};
 export function whenSignedOut(f: () => void) {
   onSignedOut = f;
@@ -192,18 +252,27 @@ async function request<T>(
   timeoutMs = 90_000,
   server = serverUrl(),
   keepalive = false,
+  watched = true,
 ): Promise<T> {
   const headers: Record<string, string> = {};
   const token = read(KEYS.token);
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(server.replace(/\/$/, '') + path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-    keepalive,
-  });
+  if (watched) started();
+  let res: Response;
+  try {
+    res = await fetch(server.replace(/\/$/, '') + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+      keepalive,
+    });
+  } catch (e) {
+    if (watched) finished(false);
+    throw e;
+  }
+  if (watched) finished(true);
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -249,6 +318,38 @@ export const api = {
   review: (limit = 20) => request<Hit[]>('GET', `/api/review?limit=${limit}`),
   graph: () => request<Graph>('GET', '/api/graph'),
   tags: () => request<TagCount[]>('GET', '/api/tags'),
+
+  /**
+   * The Shelf. With the `rev` of the last answer and `wait` seconds, the server
+   * holds the request until the Shelf changes (`undefined` if it didn't).
+   */
+  shelf: (rev?: number, wait = 0) =>
+    request<{ rev: number; items: ShelfItem[] } | undefined>(
+      'GET',
+      rev === undefined ? '/api/shelf' : `/api/shelf?rev=${rev}&wait=${wait}`,
+      undefined,
+      (wait + 30) * 1000,
+      serverUrl(),
+      false,
+      wait === 0,
+    ),
+  shelve: (item: ShelfInput, timeoutMs?: number) => request<ShelfItem>('POST', '/api/shelf', item, timeoutMs),
+  unshelve: (id: string) => request<void>('DELETE', `/api/shelf/${q(id)}`),
+
+  /** Notes sorted and reviewed since local midnight. */
+  today: () => request<Today>('GET', `/api/today?tz=${-new Date().getTimezoneOffset()}`),
+  topics: () => request<Topics>('GET', '/api/topics'),
+  createGroup: (name: string) => request<void>('POST', '/api/topics/groups', { name }),
+  renameGroup: (from: string, name: string) => request<void>('PATCH', `/api/topics/groups/${q(from)}`, { name }),
+  deleteGroup: (name: string) => request<void>('DELETE', `/api/topics/groups/${q(name)}`),
+  orderGroups: (groups: string[]) => request<void>('PUT', '/api/topics/order', { groups }),
+  /** Put a topic in a group, or none (`null`). */
+  placeTopic: (tag: string, group: string | null) => request<void>('PUT', `/api/topics/tags/${q(tag)}`, { group }),
+  /** Renaming to an existing topic merges the two. */
+  renameTopic: (tag: string, to: string) => request<{ notes: number }>('POST', `/api/topics/tags/${q(tag)}/rename`, { to }),
+  deleteTopic: (tag: string) => request<{ notes: number }>('DELETE', `/api/topics/tags/${q(tag)}`),
+  /** Make a #hashtag in notes' text a topic on those notes. */
+  adoptHashtag: (tag: string) => request<{ notes: number }>('POST', `/api/topics/hashtags/${q(tag)}`, {}),
 };
 
 function deviceName(): string {

@@ -1,15 +1,14 @@
 <script lang="ts">
-  // The desktop app's quick-capture window (global hotkey). Saving or Esc hides it.
+  // The desktop app's quick-capture window (global hotkey): save a note, or put
+  // it on the Shelf for another device. Either, or Esc, hides it.
   import Capture from '../lib/Capture.svelte';
+  import { invoke } from '../lib/desktop';
   import { route } from '../lib/state.svelte';
-
-  type TauriGlobal = { core: { invoke: (cmd: string) => Promise<unknown> } };
 
   let key = $state(0);
 
   function hide() {
-    const tauri = (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__;
-    void tauri?.core.invoke('hide_quick');
+    void invoke('hide_quick');
     key++; // fresh, empty box next time
   }
 
@@ -21,7 +20,7 @@
 {#key key + text + from}
   <main class="quick">
     {#if from}<p class="from small muted">From {from}</p>{/if}
-    <Capture {text} sourceTitle={from} selectText autofocus compact source="manual" onsaved={hide} oncancel={hide} />
+    <Capture {text} sourceTitle={from} selectText autofocus compact shelf source="manual" onsaved={hide} onshelved={hide} oncancel={hide} />
   </main>
 {/key}
 

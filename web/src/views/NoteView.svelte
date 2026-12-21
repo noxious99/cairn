@@ -3,7 +3,9 @@
   import { ApiError, KINDS, STATUSES, api, type Kind, type NoteDto, type NotePatch, type Status } from '../lib/api';
   import { NoteSaver, openNotes, pendingMeta, type SaveState } from '../lib/autosave.svelte';
   import { longDate, renderMarkdown, repoName, shortDate } from '../lib/format';
+  import NoteSkeleton from '../lib/NoteSkeleton.svelte';
   import Stones from '../lib/Stones.svelte';
+  import TopicPicker from '../lib/TopicPicker.svelte';
   import Icon from '../lib/Icon.svelte';
   import { KEYS, typingIn } from '../lib/shortcuts';
   import { back, fail, go, peek, toast, trashNote } from '../lib/state.svelte';
@@ -19,7 +21,7 @@
   // What's being edited. Set on load and reload only; save replies never touch them.
   let body = $state('');
   let title = $state('');
-  let tags = $state('');
+  let tags = $state<string[]>([]);
   let saver = $state<NoteSaver | null>(null);
   let editor = $state<{ reset(text: string): void }>();
 
@@ -42,8 +44,6 @@
     return bare === heading.trim() ? rest.join('\n').replace(/^\s*\n/, '') : text;
   }
 
-  const tagList = (text: string) => text.split(',').map((t) => t.trim()).filter(Boolean);
-
   /** A save reply: keep the server's details, with changes still queued on top. */
   function saved(fresh: NoteDto) {
     note = { ...fresh, meta: { ...fresh.meta, ...pendingMeta(saver?.unsaved ?? {}) } };
@@ -54,7 +54,7 @@
     note = n;
     body = n.body;
     title = n.meta.title;
-    tags = (n.meta.tags ?? []).join(', ');
+    tags = [...(n.meta.tags ?? [])];
     if (saver) saver.reset(n.version);
     else saver = new NoteSaver(n.id, n.version, saved);
     editor?.reset(n.body);
@@ -90,7 +90,6 @@
       untrack(() => {
         if (openNotes.get(id) === fromElsewhere) openNotes.delete(id);
         commitTitle();
-        commitTags();
         void saver?.flush();
       });
   });
@@ -116,11 +115,6 @@
 
   function commitTitle() {
     if (note && saver && title.trim() !== note.meta.title) saver.change({ title }, 0);
-  }
-
-  function commitTags() {
-    const list = tagList(tags);
-    if (note && saver && list.join(',') !== (note.meta.tags ?? []).join(',')) set({ tags: list });
   }
 
   async function snooze(days?: number) {
@@ -333,11 +327,10 @@
           <Stones level={note.meta.priority} onset={(p) => set({ priority: p })} />
         </div>
 
-        <label class="group tags">
-          <span class="label">Tags</span>
-          <input class="field" bind:value={tags} placeholder="rust, parser" onblur={commitTags}
-            onkeydown={(e) => e.key === 'Enter' && (e.currentTarget as HTMLInputElement).blur()} />
-        </label>
+        <div class="group tags">
+          <span class="label">Topics</span>
+          <TopicPicker bind:tags text={body} onchange={(list) => set({ tags: list })} />
+        </div>
 
         <div class="group review">
           <span class="label">Review</span>
@@ -366,6 +359,8 @@
       </aside>
     </div>
   </article>
+{:else}
+  <section class="view note" class:panel><NoteSkeleton /></section>
 {/if}
 
 <style>

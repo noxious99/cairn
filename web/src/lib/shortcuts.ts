@@ -26,11 +26,13 @@ export type Action = keyof typeof KEYS;
 
 /** `g` then a letter: go to a page. */
 export const GO: Record<string, { hash: string; label: string }> = {
+  h: { hash: '#/home', label: 'Home' },
   i: { hash: '#/inbox', label: 'Inbox' },
   r: { hash: '#/review', label: 'Review' },
+  s: { hash: '#/shelf', label: 'Shelf' },
   a: { hash: '#/all', label: 'All notes' },
   g: { hash: '#/graph', label: 'Graph' },
-  t: { hash: '#/tags', label: 'Tags' },
+  t: { hash: '#/tags', label: 'Topics' },
 };
 
 const names: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', Enter: 'Enter', Escape: 'Esc' };

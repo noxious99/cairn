@@ -6,6 +6,7 @@
   import ForceGraph from 'force-graph';
   import { untrack } from 'svelte';
   import { api, type Graph, type GraphNode, type Kind } from '../lib/api';
+  import CairnLoader from '../lib/CairnLoader.svelte';
   import Icon from '../lib/Icon.svelte';
   import { fail, go, peek, peeked } from '../lib/state.svelte';
   import { tip } from '../lib/tip';
@@ -320,7 +321,9 @@
 
   <div class="canvas" bind:this={host}></div>
 
-  {#if data && data.nodes.length === 0}
+  {#if !data}
+    <div class="loading"><CairnLoader label="Drawing the map" /></div>
+  {:else if data.nodes.length === 0}
     <p class="empty">Nothing to map yet. Notes join up through [[links]], #tags, and the sites and repos they came from.</p>
   {/if}
 
@@ -338,6 +341,13 @@
 </section>
 
 <style>
+  .loading {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
   .map {
     position: relative;
     height: calc(100dvh - 3.6rem);

@@ -2,7 +2,8 @@
   // Search (best match first) and "All notes" (newest first), with kind and status filters.
   import { KINDS, STATUSES, api, type Hit, type Kind, type Status } from '../lib/api';
   import NoteRow from '../lib/NoteRow.svelte';
-  import { counts, fail, route } from '../lib/state.svelte';
+  import Skeleton from '../lib/Skeleton.svelte';
+  import { counts, fail, net, route } from '../lib/state.svelte';
 
   let { all = false }: { all?: boolean } = $props();
 
@@ -23,11 +24,15 @@
       return;
     }
     const timer = setTimeout(() => {
+      net.searching = true;
       api
         .search(q, all || !text.trim() ? 'recent' : 'score', 100)
         .then((h) => (hits = h))
         .catch(fail)
-        .finally(() => (loaded = true));
+        .finally(() => {
+          loaded = true;
+          net.searching = false;
+        });
     }, 120);
     return () => clearTimeout(timer);
   });
@@ -62,7 +67,8 @@
       <dl>
         <dt><code>"exact phrase"</code></dt><dd>words in that order</dd>
         <dt><code>-word</code></dt><dd>leave out notes with it</dd>
-        <dt><code>#rust</code></dt><dd>tagged rust</dd>
+        <dt><code>#rust</code></dt><dd>with the topic rust, or #rust in the text</dd>
+        <dt><code>group:languages</code></dt><dd>with any topic in that group</dd>
         <dt><code>kind:fix</code></dt><dd>note, snippet, idea, fix or todo</dd>
         <dt><code>is:inbox</code></dt><dd>inbox, active, done, archived, or due</dd>
         <dt><code>from:docs.rs</code></dt><dd>saved from that site, or from:phone, from:terminal</dd>
@@ -71,7 +77,9 @@
         <dt><code>after:2026-11-01</code></dt><dd>also <code>before:</code></dd>
       </dl>
     </div>
-  {:else if loaded && hits.length === 0}
+  {:else if !loaded}
+    <Skeleton rows={6} label="Searching" />
+  {:else if hits.length === 0}
     <p class="empty">No notes match. Try fewer words, or remove a filter.</p>
   {:else}
     <ul class="list">

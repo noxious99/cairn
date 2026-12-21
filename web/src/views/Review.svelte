@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NoteSkeleton from '../lib/NoteSkeleton.svelte';
   // Notes due today, one at a time. Keys: d done, s snooze, k keep, a archive, x delete, o open, n skip.
   import { api, type Hit, type NoteDto, type Status } from '../lib/api';
   import { age, renderMarkdown, shortDate } from '../lib/format';
@@ -99,7 +100,7 @@
   </header>
 
   {#if !loaded}
-    <p class="muted">Loading…</p>
+    <NoteSkeleton />
   {:else if !current}
     <p class="empty">
       {due.length ? 'That was everything due today.' : 'Nothing to review today.'}

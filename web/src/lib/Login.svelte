@@ -112,7 +112,7 @@
           <input class="field" bind:value={server} type="url" placeholder="https://your-cairn.onrender.com" required={inDesktopApp} />
         </label>
       {/if}
-      <button class="btn primary wide" disabled={busy || !name}>{busy ? 'Checking…' : 'Continue'}</button>
+      <button class="btn primary wide" disabled={busy || !name}>{#if busy}<span class="spinner" aria-hidden="true"></span>Checking{:else}Continue{/if}</button>
       {#if !showServer}
         <button type="button" class="btn quiet" onclick={() => (showServer = true)}>Use a different server</button>
       {/if}
@@ -131,7 +131,7 @@
         <!-- svelte-ignore a11y_autofocus -->
         <input class="field" type="password" bind:value={password} autocomplete="current-password" autofocus required />
       </label>
-      <button class="btn primary wide" disabled={busy || !password}>{busy ? 'Signing in…' : 'Sign in'}</button>
+      <button class="btn primary wide" disabled={busy || !password}>{#if busy}<span class="spinner" aria-hidden="true"></span>Signing in{:else}Sign in{/if}</button>
       <button type="button" class="btn quiet" onclick={back}>Not {name}?</button>
     </form>
   {:else}
@@ -152,12 +152,12 @@
         Password again
         <input class="field" type="password" bind:value={confirm} autocomplete="new-password" required />
       </label>
-      <button class="btn primary wide" disabled={busy || !password}>{busy ? 'Creating…' : `Create account ${name}`}</button>
+      <button class="btn primary wide" disabled={busy || !password}>{#if busy}<span class="spinner" aria-hidden="true"></span>Creating{:else}Create account {name}{/if}</button>
       <button type="button" class="btn quiet" onclick={back}>Use a different username</button>
     </form>
   {/if}
 
-  {#if slow}<p class="muted small">Waiting for the server to wake up…</p>{/if}
+  {#if slow}<p class="muted small">Waking the server. It sleeps when nobody has used it for a while and takes about a minute to start.</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </main>
 

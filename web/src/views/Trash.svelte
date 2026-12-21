@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from '../lib/Skeleton.svelte';
   // Deleted notes wait here: restore them, delete them for good, or empty the trash.
   // Anything left is removed automatically after 30 days.
   import { api, type Hit } from '../lib/api';
@@ -80,7 +81,9 @@
     {/if}
   </header>
 
-  {#if loaded && hits.length === 0}
+  {#if !loaded}
+    <Skeleton rows={4} label="Loading the trash" />
+  {:else if hits.length === 0}
     <p class="empty">Trash is empty. Deleted notes stay here for 30 days, so you can restore them.</p>
   {:else}
     <p class="muted small note">Notes are deleted for good 30 days after they were moved here.</p>

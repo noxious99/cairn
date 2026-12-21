@@ -1,14 +1,14 @@
 // Captures that couldn't reach the server (offline, or the server is waking up)
-// wait in IndexedDB and are sent as soon as it answers.
+// wait in IndexedDB and are sent as soon as it answers. Notes and Shelf items alike.
 
 import { get, set } from 'idb-keyval';
-import { api, isUnreachable, type NoteDto, type NoteInput } from './api';
+import { api, isUnreachable, type NoteDto, type NoteInput, type ShelfInput, type ShelfItem } from './api';
 
 const KEY = 'cairn.queue';
 /** Don't make someone wait on a sleeping server to save a thought. */
 const SAVE_TIMEOUT_MS = 8_000;
 
-type Queued = { note: NoteInput; at: number };
+type Queued = { note?: NoteInput; shelf?: ShelfInput; at: number };
 
 let listeners: ((n: number) => void)[] = [];
 
@@ -48,9 +48,20 @@ export async function capture(note: NoteInput): Promise<NoteDto | 'queued'> {
   }
 }
 
+/** Put something on the Shelf, or queue it if the server can't be reached right now. */
+export async function shelve(item: ShelfInput): Promise<ShelfItem | 'queued'> {
+  try {
+    return await api.shelve(item, SAVE_TIMEOUT_MS);
+  } catch (e) {
+    if (!isUnreachable(e)) throw e;
+    await store([...(await load()), { shelf: item, at: Date.now() }]);
+    return 'queued';
+  }
+}
+
 let flushing = false;
 
-/** Send queued notes in order; stop at the first that still can't get through. */
+/** Send queued items in order; stop at the first that still can't get through. */
 export async function flush(): Promise<number> {
   if (flushing) return 0;
   flushing = true;
@@ -59,7 +70,9 @@ export async function flush(): Promise<number> {
     const items = await load();
     while (items.length) {
       try {
-        await api.create(items[0].note);
+        const { note, shelf } = items[0];
+        if (note) await api.create(note);
+        else if (shelf) await api.shelve(shelf);
       } catch (e) {
         if (isUnreachable(e)) break;
         // The server refused it (e.g. empty); drop it rather than retry forever.

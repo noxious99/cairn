@@ -1,11 +1,15 @@
 <script lang="ts">
   // The capture box. Ctrl/Cmd+Enter saves. If the server can't be reached the
-  // note is kept on this device and sent later.
+  // note is kept on this device and sent later. With `shelf`, it can also put
+  // what's in it on the Shelf instead (Ctrl/Cmd+Shift+Enter).
   import { tick, untrack } from 'svelte';
   import { KINDS, inDesktopApp, type Kind, type NoteDto, type TagCount } from './api';
+  import Icon from './Icon.svelte';
   import { capture } from './queue';
+  import { put, splitLink } from './shelf.svelte';
   import { changed, fail, go, toast } from './state.svelte';
   import { knownTags, matchTags, tagAtCaret } from './tags';
+  import TopicPicker from './TopicPicker.svelte';
 
   let {
     text: initialText = '',
@@ -16,7 +20,9 @@
     selectText = false,
     compact = false,
     autofocus = false,
+    shelf = false,
     onsaved,
+    onshelved,
     oncancel,
   }: {
     text?: string;
@@ -29,7 +35,10 @@
     selectText?: boolean;
     compact?: boolean;
     autofocus?: boolean;
+    /** Offer "Put on Shelf" next to Save. */
+    shelf?: boolean;
     onsaved?: (note: NoteDto | 'queued') => void;
+    onshelved?: () => void;
     oncancel?: () => void;
   } = $props();
 
@@ -46,7 +55,8 @@
   let title = $state(untrack(() => initialTitle));
   let kind = $state<Kind>(startUrl ? 'snippet' : 'note');
   let showLink = $state(Boolean(startUrl));
-  let saving = $state(false);
+  let topics = $state<string[]>([]);
+  let saving = $state<false | 'note' | 'shelf'>(false);
   let box: HTMLTextAreaElement;
 
   // Tag suggestions while typing #…
@@ -84,6 +94,8 @@
 
   const labels: Record<Kind, string> = { note: 'Note', snippet: 'Snippet', idea: 'Idea', fix: 'Fix', todo: 'To do' };
   const empty = $derived(!text.trim() && !title.trim() && !url.trim());
+  // Topics show once there's something to file, or one has been added.
+  const showTopics = $derived(!empty || topics.length > 0);
 
   $effect(() => {
     if (autofocus) box.focus();
@@ -97,13 +109,14 @@
 
   async function save() {
     if (empty || saving) return;
-    saving = true;
+    saving = 'note';
     try {
       const body = text.trim() || url.trim();
       const result = await capture({
         body,
         title: title.trim() || undefined,
         kind,
+        tags: topics,
         url: url.trim() || undefined,
         source: source ?? (inDesktopApp ? 'manual' : /Android|iPhone/.test(navigator.userAgent) ? 'phone' : 'manual'),
         source_title: sourceTitle || initialTitle || undefined,
@@ -117,6 +130,7 @@
       url = '';
       title = '';
       kind = 'note';
+      topics = [];
       showLink = false;
       if (box) box.style.height = 'auto';
       changed();
@@ -126,6 +140,23 @@
     } finally {
       saving = false;
     }
+  }
+
+  /** Put what's in the box on the Shelf instead of saving a note. */
+  async function shelveIt() {
+    if (empty || saving) return;
+    saving = 'shelf';
+    const link = url.trim();
+    const words = text.trim();
+    const item = link ? { url: link, title: title.trim() || undefined, text: words || undefined } : splitLink(words);
+    if (!link && title.trim()) item.title = title.trim();
+    if (await put(item)) {
+      text = url = title = '';
+      topics = [];
+      showLink = false;
+      onshelved?.();
+    }
+    saving = false;
   }
 
   function keydown(e: KeyboardEvent) {
@@ -150,7 +181,8 @@
     }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      void save();
+      if (e.shiftKey && shelf) void shelveIt();
+      else void save();
     } else if (e.key === 'Escape' && oncancel) {
       oncancel();
     }
@@ -204,6 +236,9 @@
       <li class="hint" aria-hidden="true">↑↓ choose, Enter add, Esc hide</li>
     </ul>
   {/if}
+  {#if showTopics}
+    <TopicPicker bind:tags={topics} {text} />
+  {/if}
   {#if showLink}
     <input class="field url" type="url" bind:value={url} placeholder="https://…" aria-label="Link" onkeydown={keydown} />
   {/if}
@@ -230,8 +265,19 @@
       {#if oncancel}
         <button type="button" class="btn quiet" onclick={oncancel}>Cancel</button>
       {/if}
-      <button class="btn primary" disabled={empty || saving}>
-        {saving ? 'Saving…' : 'Save'}
+      {#if shelf}
+        <button
+          type="button"
+          class="btn"
+          disabled={empty || saving !== false}
+          onclick={shelveIt}
+          title="Put it on the Shelf to pick up on another device (Ctrl+Shift+Enter)"
+        >
+          {#if saving === 'shelf'}<span class="spinner" aria-hidden="true"></span>{:else}<Icon name="shelf" size="1rem" />{/if}Put on Shelf
+        </button>
+      {/if}
+      <button class="btn primary" disabled={empty || saving !== false}>
+        {#if saving === 'note'}<span class="spinner" aria-hidden="true"></span>Saving{:else}Save{/if}
         {#if !compact}<kbd class="hint">Ctrl ↵</kbd>{/if}
       </button>
     </div>

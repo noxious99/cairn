@@ -1,6 +1,6 @@
 // App-wide state: who's signed in, where we are, and toasts.
 
-import { savedSession, saveSession, whenSignedOut, type Session, type User } from './api';
+import { onWaking, savedSession, saveSession, whenSignedOut, type Session, type User } from './api';
 import { forgetTags } from './tags';
 
 // ------------------------------------------------------------------ session
@@ -15,13 +15,19 @@ export function signIn(s: Session, server: string) {
 export function signOut() {
   saveSession(null);
   session.user = null;
+  try {
+    localStorage.removeItem('cairn.topics');
+  } catch {
+    /* nothing kept */
+  }
 }
 
 whenSignedOut(signOut);
 
 // ------------------------------------------------------------------ routing
-// Hash routes: #/inbox, #/review, #/all, #/search?q=, #/note/<id>, #/graph,
-// #/tags, #/settings, #/new, #/quick. The Android share target arrives at /share.
+// Hash routes: #/home, #/inbox, #/review, #/shelf, #/all, #/search?q=, #/note/<id>, #/graph,
+// #/tags, #/settings, #/new; the desktop app's #/quick and #/card windows.
+// The Android share target arrives at /share.
 // `?note=<id>` on any page opens that note in the side panel.
 
 export type Route = { name: string; param: string; query: URLSearchParams };
@@ -33,8 +39,8 @@ function parse(): Route {
   }
   const hash = location.hash.replace(/^#\/?/, '');
   const [path, search = ''] = hash.split('?');
-  const [name = 'inbox', ...rest] = path.split('/');
-  return { name: name || 'inbox', param: decodeURIComponent(rest.join('/')), query: new URLSearchParams(search) };
+  const [name = 'home', ...rest] = path.split('/');
+  return { name: name || 'home', param: decodeURIComponent(rest.join('/')), query: new URLSearchParams(search) };
 }
 
 export const route = $state<Route>(parse());
@@ -128,6 +134,13 @@ export async function trashNote(id: string, title: string, api: {
 export function fail(e: unknown) {
   toast(e instanceof Error ? e.message : String(e), { error: true });
 }
+
+// ------------------------------------------------------------------ network
+// `waking`: a request has gone unanswered for a few seconds (the server is
+// probably starting up). `searching`: search results are on their way.
+
+export const net = $state({ waking: false, searching: false });
+onWaking((w) => (net.waking = w));
 
 // ---------------------------------------------------------------- counters
 // Inbox / due counts shown in the navigation; refreshed after changes.
