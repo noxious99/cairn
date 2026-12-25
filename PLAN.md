@@ -30,7 +30,9 @@ One place for every note: a snippet from a website, an idea or fix Claude gave y
 
 | Question | Decision | Why |
 |---|---|---|
-| Where notes live | **Neon Postgres only**, behind the Cairn server | One source of truth; no sync engine to build or debug |
+| Where notes live | **Neon Postgres**, behind the Cairn server, with a working copy on each device (IndexedDB; since 2026-12-25) | The server decides, so there's one source of truth; the copy makes everything instant and usable offline |
+| Sync | Devices send changes (each with its own id) and ask for everything after a number; the same Rust code applies them on the device and the server | Sending twice is harmless; no clock is trusted; far less than a CRDT, because the server puts changes in order |
+| Same text changed twice | Three-way merge; if the same part changed, keep both and ask | Nothing typed is ever dropped |
 | Who can use it | **Accounts**: username + password, one `user_id` per person, every note scoped to it | Several people can share one server; notes stay private |
 | Sign-in flow | Type a username → "welcome back" (password) or "create a new account with this name" | What you asked for; no separate sign-up page |
 | Hosting | **Render** web service from the Dockerfile (free plan to start) | Auto-deploy on push |
@@ -57,10 +59,11 @@ One place for every note: a snippet from a website, an idea or fix Claude gave y
 |---|---|
 | `crates/cairn-core` | Note model (Markdown + YAML frontmatter), query syntax, ranking, review schedule, graph builder, Keep/stray-file importers |
 | `crates/cairn-server` | Accounts (Argon2 passwords, hashed session tokens, login rate limit), notes API, Postgres layer, embedded web UI; binary `cairn-hub` |
-| `crates/cairn-cli` | `tn`: login, add (offline queue), find, list, inbox, show, open, set, done, rm, review, snooze, import, export, tags, status |
+| `crates/cairn-web` | `cairn-core`'s library (all notes in memory, search, waiting changes) as WebAssembly for the app |
+| `crates/cairn-cli` | `tn`: login, add and point (offline queue), study, find, list, inbox, show, open, set, done, rm, review, snooze, import, export, tags, status |
 | `apps/desktop` | Tauri 2: the UI in a window, tray icon, global hotkey quick capture (clipboard + active window title) |
-| `web/` | Svelte UI: sign-in, inbox, search, note editor (CodeMirror), review, graph, tags, settings; PWA with share target and offline capture queue |
-| `extension/` | Chrome/Edge: save selection, link or page (right-click or Alt+Shift+S) |
+| `web/` | Svelte UI: sign-in, inbox, search, note editor (CodeMirror), review, graph, tags, settings; study points; keeps your notes on the device and syncs in the background; PWA with share target |
+| `extension/` | Chrome/Edge: save selection, link or page (right-click or Alt+Shift+S), study selection later (Alt+Shift+D) |
 
 ### How things fit together
 
@@ -75,7 +78,8 @@ One place for every note: a snippet from a website, an idea or fix Claude gave y
 
 | Where you are | How | Saved automatically |
 |---|---|---|
-| Anywhere on the desktop | `Ctrl+Shift+Space` → small window, pre-filled with the clipboard (selected, so typing replaces it) | Title of the window you were in |
+| Anywhere on the desktop, to study later | `Ctrl+Shift+Space`, a line, `Enter` | What was highlighted, title of the window you were in, a guessed subject |
+| Anywhere on the desktop, a whole note | `Ctrl+Shift+Space`, `Tab` | The same |
 | Browser | Select → right-click "Save selection to Cairn", or `Alt+Shift+S`; or the toolbar popup | URL, page title, `kind: snippet` |
 | Terminal | `tn add "…"`, `cargo build 2>&1 \| tn add -`, `tn add` (opens your editor) | git repo and branch |
 | Phone (Android) | Share from any app → Cairn | `source: phone`, URL and title |
