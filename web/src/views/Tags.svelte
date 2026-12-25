@@ -68,13 +68,7 @@
     <button class="btn primary" disabled={!newGroup.trim()}><Icon name="plus" size="1rem" />Add group</button>
   </form>
 
-  {#if !topics.loaded && topics.error}
-    <div class="failed">
-      <p>Couldn't load topics: {topics.error}.</p>
-      <p class="small muted">If it says "no such endpoint", the server is older than this app; deploy the new server, then try again.</p>
-      <button class="btn" onclick={() => loadTopics()}>Try again</button>
-    </div>
-  {:else if !topics.loaded}
+  {#if !topics.loaded}
     <Skeleton rows={4} label="Loading topics" />
   {:else}
     {#if topics.data.groups.length === 0 && topics.data.ungrouped.length === 0 && topics.data.hashtags.length === 0}
@@ -166,15 +160,6 @@
 </section>
 
 <style>
-  .failed {
-    display: grid;
-    gap: 0.5rem;
-    justify-items: start;
-    max-width: 40rem;
-  }
-  .failed p {
-    margin: 0;
-  }
   .head {
     margin: 0.5rem 0 1.25rem;
   }

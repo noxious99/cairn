@@ -1,13 +1,14 @@
 <script lang="ts">
-  import { api, serverUrl } from './lib/api';
+  import { savedSession, serverUrl } from './lib/api';
   import CairnLoader from './lib/CairnLoader.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
   import Login from './lib/Login.svelte';
-  import { onQueueChange, startFlushing } from './lib/queue';
   import { shelf, watchShelf } from './lib/shelf.svelte';
   import Shortcuts from './lib/Shortcuts.svelte';
   import { GO, KEYS, typingIn } from './lib/shortcuts';
-  import { counts, go, net, peek, peeked, route, selection, session } from './lib/state.svelte';
+  import { changed, counts, fail, go, net, peek, peeked, route, selection, session } from './lib/state.svelte';
+  import * as local from './lib/store';
+  import { startSync } from './lib/sync';
   import { tip } from './lib/tip';
   import Toasts from './lib/Toasts.svelte';
   import { groupSlug, loadTopics, topics } from './lib/topics.svelte';
@@ -22,6 +23,9 @@
   import Settings from './views/Settings.svelte';
   import Shelf from './views/Shelf.svelte';
   import ShelfCard from './views/ShelfCard.svelte';
+  import Strip from './views/Strip.svelte';
+  import Study from './views/Study.svelte';
+  import StudyNow from './views/StudyNow.svelte';
   import Tags from './views/Tags.svelte';
   import Trash from './views/Trash.svelte';
 
@@ -54,12 +58,28 @@
 
   let search = $state(route.name === 'search' ? (route.query.get('q') ?? '') : '');
   let searchBox = $state<HTMLInputElement>();
-  const inShell = $derived(route.name !== 'quick' && route.name !== 'card');
+  const inShell = $derived(!['strip', 'quick', 'card'].includes(route.name));
 
+  // Open this account's notes on this device, and keep them in step with the server.
   $effect(() => {
-    if (!session.user) return;
-    startFlushing();
-    return onQueueChange((n) => (counts.queued = n));
+    const saved = session.user && savedSession();
+    if (!saved) return;
+    let stop: (() => void) | null = () => {};
+    const outbox = () => void local.outbox.state().then((s) => ((counts.queued = s.waiting), (counts.refused = s.refused.length)));
+    const off = [
+      local.on('change', () => (changed(), outbox())),
+      local.on('outbox', outbox),
+      local.on('status', () => Object.assign(net, { offline: local.status.offline, oldServer: local.status.oldServer })),
+    ];
+    local.open(saved.user.id, { server: serverUrl() || location.origin, token: saved.token }).then(
+      () => stop && (stop = startSync(saved.user.id)),
+      fail,
+    );
+    return () => {
+      stop?.();
+      stop = null;
+      off.forEach((f) => f());
+    };
   });
 
   // The Shelf stays current while the app is open (the corner card watches its own).
@@ -68,11 +88,14 @@
     return watchShelf();
   });
 
+  let clashes = $state<{ id: string; title: string }[]>([]);
+
   // Navigation counts and the topic tree; refreshed whenever notes change.
   $effect(() => {
     void counts.version;
     if (!session.user || !inShell) return;
-    api.stats().then((s) => Object.assign(counts, s), () => {});
+    local.store.stats().then((s) => Object.assign(counts, s), () => {});
+    local.store.clashing().then((c) => (clashes = c), () => {});
     void loadTopics();
   });
 
@@ -85,7 +108,7 @@
         history.replaceState(null, '', `#/search?q=${encodeURIComponent(q)}`);
         dispatchEvent(new HashChangeEvent('hashchange'));
       }
-    }, 250);
+    }, 80);
     return () => clearTimeout(timer);
   });
 
@@ -148,7 +171,7 @@
     }
     if (e.key === KEYS.help) return (handled(), (help = true));
     if (e.key === KEYS.search) return (handled(), searchBox?.focus());
-    if (route.name === 'review') return; // Review has its own keys
+    if (route.name === 'review' || (route.name === 'study' && route.param)) return; // these have their own keys
     if (e.key === 'g') {
       afterG = true;
       gTimer = setTimeout(() => (afterG = false), 1200);
@@ -189,6 +212,7 @@
     { name: 'home', label: 'Home', icon: 'home', count: () => 0 },
     { name: 'inbox', label: 'Inbox', icon: 'inbox', count: () => counts.inbox, strong: true },
     { name: 'review', label: 'Review', icon: 'restore', count: () => counts.due, strong: true },
+    { name: 'study', label: 'Study', icon: 'study', count: () => counts.study, strong: true },
     { name: 'shelf', label: 'Shelf', icon: 'shelf', count: () => shelf.items.length, strong: true },
     { name: 'all', label: 'All notes', icon: 'notes', count: () => counts.notes },
     { name: 'graph', label: 'Graph', icon: 'graph', count: () => 0 },
@@ -197,7 +221,7 @@
   ];
   // The phone's bottom bar: Home, Inbox, (new note), Shelf, Review.
   const tabsLeft = [nav[0], nav[1]];
-  const tabsRight = [nav[3], nav[2]];
+  const tabsRight = [nav[4], nav[2]];
 
   const active = (name: string) => route.name === name || (name === 'all' && route.name === 'note');
 
@@ -240,6 +264,8 @@
 
 {#if !session.user}
   <Login />
+{:else if route.name === 'strip'}
+  <Strip />
 {:else if route.name === 'quick'}
   <Quick />
 {:else if route.name === 'card'}
@@ -266,11 +292,7 @@
           aria-label="Search notes"
           autocomplete="off"
         />
-        {#if net.searching}
-          <span class="spinner" role="status" aria-label="Searching"></span>
-        {:else}
-          <kbd class="hint" aria-hidden="true">Ctrl K</kbd>
-        {/if}
+        <kbd class="hint" aria-hidden="true">Ctrl K</kbd>
       </form>
       <a class="btn primary new" href="#/new"><Icon name="plus" size="1rem" />New note</a>
       <button class="icon-btn framed" use:tip={{ label: theme === 'dark' ? 'Light theme' : 'Dark theme' }} onclick={flipTheme}>
@@ -339,9 +361,21 @@
         {#if net.waking}
           <p class="state"><span class="spinner"></span>Waking the server</p>
           <p class="muted">Usually under a minute.</p>
+        {:else if clashes.length}
+          <p class="state"><span class="dot warn"></span>{clashes.length} changed in two places</p>
+          <p class="muted"><a href="#/note/{clashes[0].id}">Choose: {clashes[0].title}</a></p>
+        {:else if counts.refused}
+          <p class="state"><span class="dot warn"></span>{counts.refused} not accepted</p>
+          <p class="muted"><a href="#/settings">See what the server said</a></p>
+        {:else if net.oldServer}
+          <p class="state"><span class="dot warn"></span>Not syncing</p>
+          <p class="muted">The server needs updating.</p>
+        {:else if net.offline}
+          <p class="state"><span class="dot warn"></span>Offline{counts.queued ? `, ${counts.queued} to send` : ''}</p>
+          <p class="muted">Everything is saved on this device.</p>
         {:else if counts.queued}
-          <p class="state"><span class="dot warn"></span>{counts.queued} waiting to send</p>
-          <p class="muted">Saved on this device. Sent when the server answers.</p>
+          <p class="state"><span class="dot ok"></span>Saved here, sending</p>
+          <p class="muted">Connected to {host}</p>
         {:else}
           <p class="state"><span class="dot ok"></span>Everything saved</p>
           <p class="muted">Connected to {host}</p>
@@ -360,6 +394,7 @@
         {:else if route.name === 'note'}<NoteView id={route.param} />
         {:else if route.name === 'graph'}
           {#await import('./views/GraphView.svelte')}<CairnLoader label="Drawing the map" />{:then m}<m.default />{/await}
+        {:else if route.name === 'study'}{#if route.param === 'now'}<StudyNow />{:else}<Study />{/if}
         {:else if route.name === 'tags'}<Tags />
         {:else if route.name === 'settings'}<Settings />
         {:else if route.name === 'trash'}<Trash />

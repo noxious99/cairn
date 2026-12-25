@@ -2,12 +2,13 @@
   import Skeleton from '../lib/Skeleton.svelte';
   // Deleted notes wait here: restore them, delete them for good, or empty the trash.
   // Anything left is removed automatically after 30 days.
-  import { api, type Hit } from '../lib/api';
+  import type { Hit } from '../lib/api';
   import { age } from '../lib/format';
   import Icon from '../lib/Icon.svelte';
   import NoteRow from '../lib/NoteRow.svelte';
   import { tip } from '../lib/tip';
-  import { changed, counts, fail, go, toast } from '../lib/state.svelte';
+  import { counts, fail, go, toast } from '../lib/state.svelte';
+  import { store } from '../lib/store';
 
   let hits = $state<Hit[]>([]);
   let loaded = $state(false);
@@ -16,7 +17,7 @@
 
   $effect(() => {
     void counts.version;
-    api
+    store
       .trashed()
       .then((h) => (hits = h))
       .catch(fail)
@@ -30,9 +31,8 @@
 
   async function restore(hit: Hit) {
     try {
-      await api.restore(hit.id);
+      await store.restore(hit.id);
       hits = hits.filter((h) => h.id !== hit.id);
-      changed();
       toast(`Restored: ${hit.title}`, { action: { label: 'Open', run: () => go(`#/note/${hit.id}`) } });
     } catch (e) {
       fail(e);
@@ -41,10 +41,9 @@
 
   async function purge(hit: Hit) {
     try {
-      await api.purge(hit.id);
+      await store.purge(hit.id);
       hits = hits.filter((h) => h.id !== hit.id);
       confirmOne = null;
-      changed();
       toast(`Deleted for good: ${hit.title}`);
     } catch (e) {
       fail(e);
@@ -53,10 +52,9 @@
 
   async function empty() {
     try {
-      const { deleted } = await api.emptyTrash();
+      const deleted = await store.emptyTrash();
       hits = [];
       confirmEmpty = false;
-      changed();
       toast(`Trash emptied: ${deleted} ${deleted === 1 ? 'note' : 'notes'} deleted for good`);
     } catch (e) {
       fail(e);

@@ -1,4 +1,8 @@
-// Talking to the Cairn server. Types mirror crates/cairn-server/src/api.rs.
+// Talking to the Cairn server, and the types shared with it (they mirror
+// crates/cairn-core/src/model.rs, points.rs and crates/cairn-server/src/api.rs).
+// Notes and points don't come from here: see lib/store.ts.
+
+import type { Change, ChangeResult, Delta } from './db';
 
 export type Kind = 'note' | 'snippet' | 'idea' | 'fix' | 'todo';
 export type Status = 'inbox' | 'active' | 'done' | 'archived';
@@ -65,6 +69,14 @@ export interface NoteDto {
   links: { target: string; id: string | null }[];
 }
 
+/** A note as shown on this device. */
+export interface LocalNote extends NoteDto {
+  /** Has changes the server hasn't confirmed. */
+  pending: boolean;
+  /** The server's text, when it was changed in the same place as ours. */
+  theirs?: string;
+}
+
 export interface NoteInput {
   body: string;
   title?: string;
@@ -87,11 +99,55 @@ export interface NotePatch {
   url?: string;
 }
 
+/** Something to study later. */
+export interface Point {
+  id: string;
+  text: string;
+  /** What was highlighted when it was saved. */
+  quote?: string;
+  /** The topic it's studied under. */
+  subject?: string;
+  source?: string;
+  url?: string;
+  status: 'open' | 'done';
+  /** Not before this day. */
+  due?: string;
+  reviews: number;
+  /** The note with its answer. */
+  note_id?: string;
+  created: string;
+  updated: string;
+  /** One line to show for it. */
+  label: string;
+  /** Where it came from, without the browser's name. */
+  place?: string;
+  /** The same for points from the same place. */
+  key?: string;
+  /** To study today. */
+  ready: boolean;
+}
+
+export interface PointInput {
+  text: string;
+  quote?: string;
+  subject?: string;
+  source?: string;
+  url?: string;
+}
+
+export interface PointEdit {
+  text?: string;
+  subject?: string;
+  status?: 'open' | 'done';
+}
+
 export interface Stats {
   notes: number;
   inbox: number;
   due: number;
   trash: number;
+  /** Study points ready today. */
+  study: number;
 }
 
 export interface TagCount {
@@ -245,14 +301,21 @@ export function whenSignedOut(f: () => void) {
   onSignedOut = f;
 }
 
+type RequestOptions = {
+  timeoutMs?: number;
+  server?: string;
+  /** Let the request finish after the page has closed. */
+  keepalive?: boolean;
+  /** Show "waking the server" if the answer takes long. */
+  watched?: boolean;
+  signal?: AbortSignal;
+};
+
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  timeoutMs = 90_000,
-  server = serverUrl(),
-  keepalive = false,
-  watched = true,
+  { timeoutMs = 90_000, server = serverUrl(), keepalive = false, watched = true, signal }: RequestOptions = {},
 ): Promise<T> {
   const headers: Record<string, string> = {};
   const token = read(KEYS.token);
@@ -265,7 +328,7 @@ async function request<T>(
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       keepalive,
     });
   } catch (e) {
@@ -286,38 +349,32 @@ async function request<T>(
 const q = encodeURIComponent;
 
 export const api = {
-  health: (server: string) => request<{ ok: boolean }>('GET', '/api/health', undefined, 90_000, server),
   check: (server: string, username: string) =>
-    request<UsernameStatus>('POST', '/api/auth/check', { username }, 90_000, server),
+    request<UsernameStatus>('POST', '/api/auth/check', { username }, { server }),
   register: (server: string, username: string, password: string) =>
-    request<Session>('POST', '/api/auth/register', { username, password, device: deviceName() }, 90_000, server),
+    request<Session>('POST', '/api/auth/register', { username, password, device: deviceName() }, { server }),
   login: (server: string, username: string, password: string) =>
-    request<Session>('POST', '/api/auth/login', { username, password, device: deviceName() }, 90_000, server),
-  logout: () => request<void>('POST', '/api/auth/logout', {}),
+    request<Session>('POST', '/api/auth/login', { username, password, device: deviceName() }, { server }),
+  logout: () => request<void>('POST', '/api/auth/logout', {}, { timeoutMs: 10_000 }),
   changePassword: (current: string, next: string) =>
     request<void>('POST', '/api/auth/password', { current, new: next }),
   deleteAccount: (password: string) => request<void>('POST', '/api/auth/delete', { password }),
 
-  stats: () => request<Stats>('GET', '/api/stats'),
-  search: (query: string, order: 'score' | 'recent' = 'score', limit = 50) =>
-    request<Hit[]>('GET', `/api/notes?q=${q(query)}&order=${order}&limit=${limit}`),
-  get: (id: string) => request<NoteDto>('GET', `/api/notes/${q(id)}`),
-  create: (note: NoteInput, timeoutMs?: number) => request<NoteDto>('POST', '/api/notes', note, timeoutMs),
-  /** `keepalive` lets the request finish after the page has closed. */
-  update: (id: string, patch: NotePatch, version?: number, keepalive = false) =>
-    request<NoteDto>('PATCH', `/api/notes/${q(id)}`, { ...patch, version }, 90_000, serverUrl(), keepalive),
-  /** Move to the trash. */
-  trash: (id: string) => request<void>('DELETE', `/api/notes/${q(id)}`),
-  trashed: () => request<Hit[]>('GET', '/api/trash'),
-  /** Delete a trashed note for good. */
-  purge: (id: string) => request<void>('DELETE', `/api/trash/${q(id)}`),
-  emptyTrash: () => request<{ deleted: number }>('DELETE', '/api/trash'),
-  restore: (id: string) => request<NoteDto>('POST', `/api/notes/${q(id)}/restore`, {}),
-  opened: (id: string) => request<void>('POST', `/api/notes/${q(id)}/open`, {}),
-  snooze: (id: string, days?: number) => request<NoteDto>('POST', `/api/notes/${q(id)}/snooze`, { days }),
-  review: (limit = 20) => request<Hit[]>('GET', `/api/review?limit=${limit}`),
-  graph: () => request<Graph>('GET', '/api/graph'),
-  tags: () => request<TagCount[]>('GET', '/api/tags'),
+  /**
+   * What changed after `since` (or everything). With the `rev` of the last answer
+   * and `wait` seconds, the server holds the request until something does
+   * (`undefined` if nothing did).
+   */
+  sync: (since: number | undefined, rev: number | undefined, wait: number, signal: AbortSignal, watched: boolean) => {
+    const query = new URLSearchParams();
+    if (since !== undefined) query.set('since', String(since));
+    if (rev !== undefined) query.set('rev', String(rev));
+    query.set('wait', String(wait));
+    return request<Delta | undefined>('GET', `/api/sync?${query}`, undefined, { timeoutMs: (wait + 60) * 1000, signal, watched });
+  },
+  /** Send changes made here. Sending one again is harmless. */
+  push: (changes: Change[], since: number, keepalive: boolean) =>
+    request<{ results: ChangeResult[]; delta?: Delta }>('POST', '/api/changes', { since, changes }, { keepalive, watched: false }),
 
   /**
    * The Shelf. With the `rev` of the last answer and `wait` seconds, the server
@@ -328,17 +385,12 @@ export const api = {
       'GET',
       rev === undefined ? '/api/shelf' : `/api/shelf?rev=${rev}&wait=${wait}`,
       undefined,
-      (wait + 30) * 1000,
-      serverUrl(),
-      false,
-      wait === 0,
+      { timeoutMs: (wait + 30) * 1000, watched: false },
     ),
-  shelve: (item: ShelfInput, timeoutMs?: number) => request<ShelfItem>('POST', '/api/shelf', item, timeoutMs),
   unshelve: (id: string) => request<void>('DELETE', `/api/shelf/${q(id)}`),
 
   /** Notes sorted and reviewed since local midnight. */
-  today: () => request<Today>('GET', `/api/today?tz=${-new Date().getTimezoneOffset()}`),
-  topics: () => request<Topics>('GET', '/api/topics'),
+  today: () => request<Today>('GET', `/api/today?tz=${-new Date().getTimezoneOffset()}`, undefined, { watched: false }),
   createGroup: (name: string) => request<void>('POST', '/api/topics/groups', { name }),
   renameGroup: (from: string, name: string) => request<void>('PATCH', `/api/topics/groups/${q(from)}`, { name }),
   deleteGroup: (name: string) => request<void>('DELETE', `/api/topics/groups/${q(name)}`),

@@ -29,6 +29,7 @@ export const GO: Record<string, { hash: string; label: string }> = {
   h: { hash: '#/home', label: 'Home' },
   i: { hash: '#/inbox', label: 'Inbox' },
   r: { hash: '#/review', label: 'Review' },
+  u: { hash: '#/study', label: 'Study' },
   s: { hash: '#/shelf', label: 'Shelf' },
   a: { hash: '#/all', label: 'All notes' },
   g: { hash: '#/graph', label: 'Graph' },
@@ -85,6 +86,15 @@ export const SHEET: { title: string; rows: [string[], string][] }[] = [
       [['x'], 'Move to trash'],
       [['o'], 'Open'],
       [['n'], 'Skip'],
+    ],
+  },
+  {
+    title: 'Studying',
+    rows: [
+      [['g'], 'Got it'],
+      [['n'], 'Not yet (back tomorrow, then later)'],
+      [['w'], 'Write the answer'],
+      [['s'], 'Skip'],
     ],
   },
 ];

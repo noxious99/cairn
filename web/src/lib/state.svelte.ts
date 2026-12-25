@@ -1,6 +1,7 @@
 // App-wide state: who's signed in, where we are, and toasts.
 
 import { onWaking, savedSession, saveSession, whenSignedOut, type Session, type User } from './api';
+import { close, store } from './store';
 import { forgetTags } from './tags';
 
 // ------------------------------------------------------------------ session
@@ -12,21 +13,34 @@ export function signIn(s: Session, server: string) {
   session.user = s.user;
 }
 
-export function signOut() {
+/** Sign out and delete this account's notes from this device. */
+export async function signOut() {
   saveSession(null);
   session.user = null;
-  try {
-    localStorage.removeItem('cairn.topics');
-  } catch {
-    /* nothing kept */
-  }
+  await close(true);
 }
 
-whenSignedOut(signOut);
+// The session ended (the password was changed, say). The notes and anything not
+// sent yet stay on the device for when the same person signs in again.
+whenSignedOut(() => {
+  saveSession(null);
+  session.user = null;
+  void close();
+});
+
+// Signing in or out in one window does it in all of them.
+window.addEventListener('storage', (e) => {
+  if (e.key !== null && !e.key.startsWith('cairn.')) return;
+  const user = savedSession()?.user ?? null;
+  if (user?.id === session.user?.id) return;
+  if (!user) void close();
+  session.user = user;
+});
 
 // ------------------------------------------------------------------ routing
 // Hash routes: #/home, #/inbox, #/review, #/shelf, #/all, #/search?q=, #/note/<id>, #/graph,
-// #/tags, #/settings, #/new; the desktop app's #/quick and #/card windows.
+// #/study, #/study/now, #/tags, #/settings, #/new; the desktop app's #/strip,
+// #/quick and #/card windows.
 // The Android share target arrives at /share.
 // `?note=<id>` on any page opens that note in the side panel.
 
@@ -120,14 +134,10 @@ export function dismiss(id: number) {
 }
 
 /** Move a note to the trash, with Undo. */
-export async function trashNote(id: string, title: string, api: {
-  trash: (id: string) => Promise<void>;
-  restore: (id: string) => Promise<unknown>;
-}) {
-  await api.trash(id);
-  changed();
+export async function trashNote(id: string, title: string) {
+  await store.trash(id);
   toast(`Moved to trash: ${title}`, {
-    action: { label: 'Undo', run: () => void api.restore(id).then(changed, fail) },
+    action: { label: 'Undo', run: () => void store.restore(id).catch(fail) },
   });
 }
 
@@ -137,15 +147,19 @@ export function fail(e: unknown) {
 
 // ------------------------------------------------------------------ network
 // `waking`: a request has gone unanswered for a few seconds (the server is
-// probably starting up). `searching`: search results are on their way.
+// probably starting up). `offline`: the last try to sync didn't get through.
+// `oldServer`: the server can't sync with this version of the app.
 
-export const net = $state({ waking: false, searching: false });
+export const net = $state({ waking: false, offline: false, oldServer: false });
 onWaking((w) => (net.waking = w));
 
 // ---------------------------------------------------------------- counters
 // Inbox / due counts shown in the navigation; refreshed after changes.
 
-export const counts = $state({ inbox: 0, due: 0, notes: 0, trash: 0, queued: 0, version: 0 });
+// `queued`: changes on their way to the server; `refused`: ones it won't take;
+// `clashes`: notes waiting for a choice between two texts.
+
+export const counts = $state({ inbox: 0, due: 0, notes: 0, trash: 0, study: 0, queued: 0, refused: 0, clashes: 0, version: 0 });
 
 /** Ask views to reload their data. */
 export function changed() {

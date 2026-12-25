@@ -53,9 +53,9 @@ export function renderMarkdown(body: string, links: { target: string; id: string
   return DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
 }
 
-/** Tags written inline as #tag, as the server reads them. */
+/** Tags written inline as #tag, as the core reads them. */
 export function inlineTags(text: string): string[] {
   const out = new Set<string>();
-  for (const m of text.matchAll(/(?:^|\s)#(\p{L}[\p{L}\p{N}_/-]*)/gu)) out.add(m[1].toLowerCase());
+  for (const m of text.matchAll(/(?:^|\s)#(\p{Alphabetic}[\p{Alphabetic}\p{N}_/-]*)/gu)) out.add(m[1].toLowerCase());
   return [...out];
 }

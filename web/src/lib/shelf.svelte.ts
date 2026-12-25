@@ -4,8 +4,8 @@
 
 import { api, inDesktopApp, isUnreachable, ApiError, type ShelfInput, type ShelfItem } from './api';
 import { invoke } from './desktop';
-import { capture, shelve } from './queue';
-import { changed, fail, toast } from './state.svelte';
+import { fail, toast } from './state.svelte';
+import { status, store } from './store';
 
 export const shelf = $state<{ items: ShelfItem[]; loaded: boolean; offline: boolean; error: string | null }>({
   items: [],
@@ -76,17 +76,16 @@ export function splitLink(text: string): ShelfInput {
   return { url: m[0], title: oneLine ? rest : undefined, text: rest && !oneLine ? rest : undefined };
 }
 
-/** Put something on the Shelf. Returns whether it got there (or is queued). */
+/** Put something on the Shelf. It shows at once and is sent in the background. */
 export async function put(item: ShelfInput): Promise<boolean> {
   try {
-    const result = await shelve(item);
-    if (result === 'queued') {
-      toast('Kept on this device. It goes on the Shelf when the server answers.');
-    } else {
-      // Show it at once; the long poll brings the same list a moment later.
-      if (!shelf.items.some((i) => i.id === result.id)) shelf.items = [result, ...shelf.items];
-      toast('On the Shelf');
+    const id = await store.shelve(item);
+    // The long poll brings the same list a moment later.
+    if (!shelf.items.some((i) => i.id === id)) {
+      const shown = { id, url: item.url ?? null, title: item.title ?? null, text: item.text ?? '', from: null, mine: true };
+      shelf.items = [{ ...shown, created: new Date().toISOString() }, ...shelf.items];
     }
+    toast(status.offline ? 'Kept on this device. It goes on the Shelf when the server answers.' : 'On the Shelf');
     return true;
   } catch (e) {
     fail(e);
@@ -114,15 +113,14 @@ export async function copy(item: ShelfItem) {
 /** Keep it as a note in the Inbox, and take it off the Shelf. */
 export async function saveAsNote(item: ShelfItem) {
   try {
-    const result = await capture({
+    await store.create({
       body: item.text || item.url || '',
       title: item.title ?? undefined,
       url: item.url ?? undefined,
       kind: item.url ? 'snippet' : 'note',
     });
     await remove(item, false);
-    changed();
-    toast(result === 'queued' ? 'Saved on this device; it goes to the Inbox when the server answers.' : 'Saved to Inbox');
+    toast('Saved to Inbox');
   } catch (e) {
     fail(e);
   }
@@ -143,7 +141,7 @@ export async function remove(item: ShelfItem, undo = true) {
       action: {
         label: 'Undo',
         run: () =>
-          void api
+          void store
             .shelve({ url: item.url ?? undefined, title: item.title ?? undefined, text: item.text || undefined })
             .catch(fail),
       },

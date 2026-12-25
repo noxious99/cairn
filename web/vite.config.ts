@@ -31,12 +31,16 @@ export default defineConfig({
         },
         shortcuts: [
           { name: 'New note', url: '/#/new', icons: [{ src: 'pwa-192x192.png', sizes: '192x192' }] },
+          { name: 'Study point', url: '/#/new?as=point', icons: [{ src: 'pwa-192x192.png', sizes: '192x192' }] },
         ],
       },
       workbox: {
-        // Precache the app shell; editor, graph and code-highlighting chunks are
-        // cached the first time they're used.
-        globPatterns: ['index.html', 'assets/index-*.{js,css}', '*.{svg,png,ico}', 'fonts/*.woff2'],
+        // Sends what was saved offline once there's a connection, even with Cairn closed.
+        importScripts: ['/send-later.js'],
+        // Precache the app shell and the editor, so both work offline from the
+        // start; graph and code-highlighting chunks are cached the first time
+        // they're used.
+        globPatterns: ['index.html', 'assets/index-*.{js,css}', 'assets/Editor-*.{js,css}', 'assets/*.wasm', '*.{svg,png,ico}', 'fonts/*.woff2'],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.startsWith('/assets/'),

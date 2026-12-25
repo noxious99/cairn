@@ -2,7 +2,7 @@
   // Home: write something, see what's waiting (inbox to sort, notes back for
   // review), pick up what's on the Shelf, and watch today's cairn grow.
   // Ctrl+V with nothing focused puts the clipboard on the Shelf.
-  import { api, type Hit, type Today } from '../lib/api';
+  import { api, type Hit, type Point, type Today } from '../lib/api';
   import CairnToday from '../lib/CairnToday.svelte';
   import Capture from '../lib/Capture.svelte';
   import { age } from '../lib/format';
@@ -11,18 +11,23 @@
   import { typingIn } from '../lib/shortcuts';
   import Skeleton from '../lib/Skeleton.svelte';
   import { counts, fail, session } from '../lib/state.svelte';
+  import { store } from '../lib/store';
 
   let inbox = $state<Hit[] | null>(null);
   let due = $state<Hit[] | null>(null);
   let recent = $state<Hit[] | null>(null);
+  let study = $state<Point[] | null>(null);
   let today = $state<Today | null>(null);
 
   $effect(() => {
     void counts.version;
-    api.search('is:inbox', 'recent', 200).then((h) => (inbox = h), fail);
-    api.review(20).then((h) => (due = h), () => (due = []));
-    api.search('', 'recent', 8).then((h) => (recent = h), () => (recent = []));
-    api.today().then((t) => (today = t), () => (today = { sorted: 0, reviewed: 0 }));
+    store.search('is:inbox', 'recent', 200).then((h) => (inbox = h), fail);
+    store.review(20).then((h) => (due = h), () => (due = []));
+    store.search('', 'recent', 8).then((h) => (recent = h), () => (recent = []));
+    store.points().then((p) => (study = p.filter((x) => x.ready)), () => (study = []));
+    // Counted by the server, so ask once the changes have got there.
+    const timer = setTimeout(() => api.today().then((t) => (today = t), () => (today ??= { sorted: 0, reviewed: 0 })), today ? 1500 : 0);
+    return () => clearTimeout(timer);
   });
 
   const hello = $derived.by(() => {
@@ -36,10 +41,15 @@
     const parts: string[] = [];
     if (counts.inbox) parts.push(`${counts.inbox} ${counts.inbox === 1 ? 'note is' : 'notes are'} waiting to be sorted`);
     if (counts.due) parts.push(`${counts.due} ${counts.due === 1 ? 'is' : 'are'} back for review`);
-    let text = parts.length ? parts.join(' and ') + '.' : 'Nothing is waiting for you. Write something down.';
+    if (counts.study) parts.push(`${counts.study} ${counts.study === 1 ? 'point is' : 'points are'} waiting to be studied`);
+    let text = parts.length ? list(parts) + '.' : 'Nothing is waiting for you. Write something down.';
     if (fromOthers) text += ` ${fromOthers === 1 ? 'One thing is' : `${fromOthers} things are`} on your Shelf from another device.`;
     return text[0].toUpperCase() + text.slice(1);
   });
+
+  function list(parts: string[]): string {
+    return parts.length < 3 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+  }
 
   const oldest = $derived(inbox?.length ? inbox[inbox.length - 1] : null);
   const firstDue = $derived(due?.[0] ?? null);
@@ -111,6 +121,30 @@
           {/if}
         </div>
         <a class="btn go" href="#/review" aria-disabled={!counts.due}>Start review</a>
+      </section>
+
+      <section class="tile">
+        <header>
+          <span class="num">{counts.study}</span>
+          <div>
+            <h2>Study</h2>
+            <p class="small muted">{counts.study ? 'Points you wanted to look at again' : 'No points to study now'}</p>
+          </div>
+        </header>
+        <div class="preview">
+          {#if study === null}
+            <Skeleton rows={3} label="Loading study points" />
+          {:else if study.length}
+            <ul>
+              {#each study.slice(0, 3) as p (p.id)}
+                <li><a href="#/study">{p.label}</a>{#if p.subject}<span class="small muted">#{p.subject}</span>{/if}</li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="small muted">While reading, save a line to come back to: Ctrl Shift Space in the desktop app, or the Study page.</p>
+          {/if}
+        </div>
+        <a class="btn go" href={counts.study ? '#/study/now' : '#/study'}>{counts.study ? 'Study' : 'Open Study'}</a>
       </section>
     </div>
 
@@ -346,11 +380,11 @@
       font-size: 2.1rem;
     }
     .next {
-      grid-template-columns: 1fr 1fr;
-      gap: 0.6rem;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.5rem;
     }
     .tile {
-      padding: 0.8rem;
+      padding: 0.7rem;
       gap: 0.5rem;
     }
     .tile header {
@@ -364,6 +398,7 @@
     .go {
       align-self: stretch;
       justify-content: center;
+      padding-inline: 0.3em;
     }
     .side {
       grid-template-columns: 1fr;

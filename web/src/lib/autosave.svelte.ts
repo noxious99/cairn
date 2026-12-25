@@ -1,18 +1,21 @@
 // Saving a note while it's being edited.
 //
-// One request at a time, each carrying the version the previous reply returned,
-// so changes made while a save is in flight go out next instead of racing it
-// (which used to end in a 409). Replies update the note's details but never the
-// text being typed: the editor only takes text from outside on load or reload.
+// A save goes to this device and takes a few milliseconds, so there's nothing to
+// wait for or retry here; lib/sync.ts gets it to the server. What needs care is
+// the text being typed: it's only replaced when the note was changed from outside
+// (another window or device) and nothing here is waiting to be saved.
 
-import { ApiError, api, isUnreachable, type NoteDto, type NotePatch } from './api';
-import { changed, fail } from './state.svelte';
+import type { LocalNote, NoteDto, NotePatch } from './api';
+import { fail } from './state.svelte';
+import { store } from './store';
 
-export type SaveState = 'saved' | 'waiting' | 'saving' | 'offline' | 'conflict' | 'failed';
+export type SaveState = 'saved' | 'waiting' | 'failed';
 
-const DELAY = 800;
-const MAX_WAIT = 4000;
-const RETRY = [5_000, 15_000, 30_000];
+const DELAY = 400;
+const MAX_WAIT = 2000;
+
+/** Text as the core keeps it, for telling our own saves from outside changes. */
+const clean = (text: string) => text.replace(/\r\n/g, '\n').replace(/^[\r\n]+/, '').trimEnd();
 
 export class NoteSaver {
   state = $state<SaveState>('saved');
@@ -20,15 +23,21 @@ export class NoteSaver {
   private pending: NotePatch = {};
   private chain: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setTimeout>;
-  private retryTimer?: ReturnType<typeof setTimeout>;
   private firstChange = 0;
-  private retries = 0;
+  /** The text the editor's text grew out of. */
+  private base: string;
 
+  /**
+   * `show` gets the note after each change; its second argument is new text for
+   * the editor, when something outside changed it.
+   */
   constructor(
     private id: string,
-    private version: number,
-    private onSaved: (n: NoteDto) => void,
-  ) {}
+    note: NoteDto,
+    private show: (n: LocalNote, text: string | null) => void,
+  ) {
+    this.base = note.body;
+  }
 
   /** Changes not yet saved, newest value for each field. */
   get unsaved(): NotePatch {
@@ -39,11 +48,10 @@ export class NoteSaver {
     return Object.keys(this.pending).length > 0;
   }
 
-  /** Queue a change. Saves after `delay` ms of quiet, and at least every 4 s while changes keep coming. */
+  /** Queue a change. Saves after `delay` ms of quiet, and at least every 2 s while changes keep coming. */
   change(patch: NotePatch, delay = DELAY) {
     Object.assign(this.pending, patch);
-    if (this.state === 'conflict') return; // wait for Keep mine / Load theirs
-    if (this.state !== 'saving') this.state = 'waiting';
+    this.state = 'waiting';
     clearTimeout(this.timer);
     const now = Date.now();
     if (!this.firstChange) this.firstChange = now;
@@ -51,49 +59,37 @@ export class NoteSaver {
     this.timer = setTimeout(() => void this.flush(), wait);
   }
 
-  /** Send everything queued now. Resolves once it's saved, or has failed. */
+  /** Save everything queued now. */
   flush(): Promise<void> {
     clearTimeout(this.timer);
-    clearTimeout(this.retryTimer);
     this.firstChange = 0;
-    return this.serial(() => this.send(true));
-  }
-
-  /** After a conflict: save ours over whatever is on the server. */
-  keepMine(): Promise<void> {
-    this.state = 'waiting';
-    return this.serial(() => this.send(false));
-  }
-
-  /** Start over from a freshly loaded note, dropping anything unsaved. */
-  reset(version: number) {
-    clearTimeout(this.timer);
-    clearTimeout(this.retryTimer);
-    this.pending = {};
-    this.firstChange = 0;
-    this.retries = 0;
-    this.version = version;
-    this.state = 'saved';
+    return this.serial(() => this.save());
   }
 
   /** Run another change to the note (e.g. snooze) in turn with the saves. */
-  run(work: () => Promise<NoteDto>): Promise<NoteDto> {
+  run(work: () => Promise<LocalNote>): Promise<LocalNote> {
     return this.serial(async () => {
-      await this.send(true);
+      await this.save();
       const n = await work();
-      this.version = n.version;
-      this.onSaved(n);
-      changed();
+      this.take(n);
       return n;
     });
   }
 
-  /** The page is going away: send what's left without waiting for a reply. */
-  leave() {
-    if (!this.dirty || this.state === 'conflict') return;
-    clearTimeout(this.timer);
-    void api.update(this.id, this.pending, undefined, true).catch(() => {});
-    this.pending = {};
+  /** The note may have changed outside: show it as it is now. */
+  take(n: LocalNote) {
+    const outside = n.body !== this.base && this.pending.body === undefined;
+    if (outside) this.base = n.body;
+    this.show(n, outside ? n.body : null);
+  }
+
+  /** Show the note as it is now, once saves under way are done. `null`: it's gone. */
+  refresh(): Promise<LocalNote | null> {
+    return this.serial(async () => {
+      const n = await store.get(this.id);
+      if (n) this.take(n);
+      return n;
+    });
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -102,35 +98,21 @@ export class NoteSaver {
     return next;
   }
 
-  private async send(checkVersion: boolean) {
-    if (checkVersion && this.state === 'conflict') return;
-    if (!this.dirty) {
-      if (this.state !== 'conflict') this.state = 'saved';
-      return;
-    }
+  private async save() {
+    if (!this.dirty) return;
     const patch = this.pending;
     this.pending = {};
-    this.state = 'saving';
     try {
-      const n = await api.update(this.id, patch, checkVersion ? this.version : undefined);
-      this.version = n.version;
-      this.retries = 0;
+      const n = await store.update(this.id, patch, patch.body === undefined ? undefined : this.base);
+      // Typed since: it grew out of what was just saved, whatever that was merged with.
+      if (patch.body !== undefined) this.base = clean(patch.body);
       this.state = this.dirty ? 'waiting' : 'saved';
-      this.onSaved(n);
-      changed();
+      this.take(n);
     } catch (e) {
       // Put it back under anything typed since.
       this.pending = { ...patch, ...this.pending };
-      if (e instanceof ApiError && e.status === 409) {
-        this.state = 'conflict';
-      } else if (isUnreachable(e) || (e instanceof ApiError && e.status >= 500)) {
-        this.state = 'offline';
-        const wait = RETRY[Math.min(this.retries++, RETRY.length - 1)];
-        this.retryTimer = setTimeout(() => void this.flush(), wait);
-      } else {
-        this.state = 'failed';
-        fail(e);
-      }
+      this.state = 'failed';
+      fail(e);
     }
   }
 }

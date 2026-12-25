@@ -1,13 +1,13 @@
 <script lang="ts">
-  // The capture box. Ctrl/Cmd+Enter saves. If the server can't be reached the
-  // note is kept on this device and sent later. With `shelf`, it can also put
-  // what's in it on the Shelf instead (Ctrl/Cmd+Shift+Enter).
+  // The capture box. Ctrl/Cmd+Enter saves, on this device at once and on the
+  // server when it can. With `shelf`, it can also put what's in it on the Shelf
+  // instead (Ctrl/Cmd+Shift+Enter).
   import { tick, untrack } from 'svelte';
-  import { KINDS, inDesktopApp, type Kind, type NoteDto, type TagCount } from './api';
+  import { KINDS, inDesktopApp, type Kind, type LocalNote, type TagCount } from './api';
   import Icon from './Icon.svelte';
-  import { capture } from './queue';
   import { put, splitLink } from './shelf.svelte';
-  import { changed, fail, go, toast } from './state.svelte';
+  import { fail, go, toast } from './state.svelte';
+  import { store } from './store';
   import { knownTags, matchTags, tagAtCaret } from './tags';
   import TopicPicker from './TopicPicker.svelte';
 
@@ -15,32 +15,36 @@
     text: initialText = '',
     url: initialUrl = '',
     title: initialTitle = '',
+    topics: initialTopics = [],
     source = undefined,
     sourceTitle = '',
-    selectText = false,
     compact = false,
     autofocus = false,
     shelf = false,
     onsaved,
     onshelved,
     oncancel,
+    ondraft,
   }: {
     text?: string;
     url?: string;
     title?: string;
+    topics?: string[];
     source?: 'phone' | 'web' | 'manual';
     /** Page or window the note was captured from. */
     sourceTitle?: string;
-    /** Select the pre-filled text, so typing replaces it. */
-    selectText?: boolean;
     compact?: boolean;
     autofocus?: boolean;
     /** Offer "Put on Shelf" next to Save. */
     shelf?: boolean;
-    onsaved?: (note: NoteDto | 'queued') => void;
+    onsaved?: (note: LocalNote) => void;
     onshelved?: () => void;
     oncancel?: () => void;
+    /** Told what's in the box whenever it changes. */
+    ondraft?: (text: string) => void;
   } = $props();
+
+  $effect(() => ondraft?.(text));
 
   // Shared links often arrive as "text" only; pull a lone URL out into the link field.
   function splitShared(t: string, u: string): [string, string] {
@@ -55,7 +59,7 @@
   let title = $state(untrack(() => initialTitle));
   let kind = $state<Kind>(startUrl ? 'snippet' : 'note');
   let showLink = $state(Boolean(startUrl));
-  let topics = $state<string[]>([]);
+  let topics = $state<string[]>(untrack(() => [...initialTopics]));
   let saving = $state<false | 'note' | 'shelf'>(false);
   let box: HTMLTextAreaElement;
 
@@ -98,8 +102,10 @@
   const showTopics = $derived(!empty || topics.length > 0);
 
   $effect(() => {
-    if (autofocus) box.focus();
-    if (selectText) box.select();
+    if (!autofocus) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+    grow();
   });
 
   function grow() {
@@ -112,7 +118,7 @@
     saving = 'note';
     try {
       const body = text.trim() || url.trim();
-      const result = await capture({
+      const saved = await store.create({
         body,
         title: title.trim() || undefined,
         kind,
@@ -121,11 +127,7 @@
         source: source ?? (inDesktopApp ? 'manual' : /Android|iPhone/.test(navigator.userAgent) ? 'phone' : 'manual'),
         source_title: sourceTitle || initialTitle || undefined,
       });
-      if (result === 'queued') {
-        toast('Saved on this device. It will be sent when the server answers.');
-      } else {
-        toast('Saved', { action: { label: 'Open', run: () => go(`#/note/${result.id}`) } });
-      }
+      toast('Saved', { action: { label: 'Open', run: () => go(`#/note/${saved.id}`) } });
       text = '';
       url = '';
       title = '';
@@ -133,8 +135,7 @@
       topics = [];
       showLink = false;
       if (box) box.style.height = 'auto';
-      changed();
-      onsaved?.(result);
+      onsaved?.(saved);
     } catch (e) {
       fail(e);
     } finally {

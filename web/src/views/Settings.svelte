@@ -1,18 +1,35 @@
 <script lang="ts">
   import { api, serverUrl } from '../lib/api';
-  import { pending } from '../lib/queue';
-  import { fail, session, signOut, toast } from '../lib/state.svelte';
+  import type { Change, Waiting } from '../lib/db';
+  import { counts, fail, session, signOut, toast } from '../lib/state.svelte';
+  import { outbox } from '../lib/store';
+  import { drain } from '../lib/sync';
 
   type Theme = 'system' | 'light' | 'dark';
   let theme = $state<Theme>((localStorage.getItem('cairn.theme') as Theme) ?? 'system');
   let current = $state('');
   let next = $state('');
   let again = $state('');
-  let queued = $state(0);
+  let refused = $state<Waiting[]>([]);
+  let unsent = $state(0);
+  let leaving = $state(false);
 
   $effect(() => {
-    void pending().then((n) => (queued = n));
+    void counts.version;
+    void outbox.state().then((s) => (refused = s.refused));
   });
+
+  const what: Record<string, string> = {
+    note_add: 'New note', note_edit: 'Edit to a note', note_snooze: 'Snooze', note_trash: 'Moving a note to the trash',
+    note_restore: 'Restoring a note', note_purge: 'Deleting a note', point_add: 'New study point',
+    point_edit: 'Edit to a study point', point_remove: 'Deleting a study point', shelf_add: 'Something for the Shelf',
+  };
+  /** The words in a change, to recognise it by (and copy, before giving up on it). */
+  function words(c: Change): string {
+    const { note, edit, point, item } = c as Record<string, { body?: string | { text: string }; text?: string; url?: string } | undefined>;
+    const b = note?.body ?? edit?.body;
+    return (typeof b === 'object' ? b.text : b) ?? point?.text ?? edit?.text ?? item?.text ?? item?.url ?? '';
+  }
 
   $effect(() => {
     if (theme === 'system') {
@@ -44,19 +61,23 @@
     e.preventDefault();
     try {
       await api.deleteAccount(deletePassword);
-      signOut();
+      await signOut();
     } catch (e) {
       fail(e);
     }
   }
 
-  async function logout() {
+  /** Signing out deletes the copy on this device, so send what's left first. */
+  async function logout(anyway = false) {
+    leaving = true;
+    unsent = (await drain(anyway ? 0 : 4000)) + refused.length;
+    if (unsent && !anyway) return void (leaving = false);
     try {
       await api.logout();
     } catch {
       /* signed out locally either way */
     }
-    signOut();
+    await signOut();
   }
 </script>
 
@@ -66,9 +87,33 @@
   <div class="block">
     <h2>Account</h2>
     <p>Signed in as <strong>{session.user?.username}</strong> on {serverUrl() || location.origin}.</p>
-    {#if queued}<p class="muted">{queued} note(s) saved on this device, waiting for the server.</p>{/if}
+    <p class="muted">Your notes are kept on this device and in step with the server. Signing out deletes them from here.</p>
+    {#if counts.queued}<p class="muted">{counts.queued} {counts.queued === 1 ? 'change is' : 'changes are'} waiting for the server.</p>{/if}
+    {#if refused.length}
+      <div class="refused">
+        <p><strong>The server didn't accept {refused.length === 1 ? 'this change' : 'these changes'}.</strong></p>
+        <ul>
+          {#each refused as r (r.n)}
+            <li>
+              <span>{what[r.change.op] ?? 'A change'}: {r.error}</span>
+              {#if words(r.change)}<pre>{words(r.change)}</pre>{/if}
+              <button class="btn quiet danger" onclick={() => outbox.discard(r.change.id).catch(fail)}>Discard</button>
+            </li>
+          {/each}
+        </ul>
+        <button class="btn" onclick={() => outbox.retry().catch(fail)}>Try again</button>
+      </div>
+    {/if}
     <p><a href="#/trash">Trash</a>: deleted notes, kept for 30 days.</p>
-    <button class="btn" onclick={logout}>Sign out</button>
+    {#if unsent}
+      <p><strong>{unsent} {unsent === 1 ? 'change has' : 'changes have'} not reached the server.</strong> Signing out now loses {unsent === 1 ? 'it' : 'them'}.</p>
+      <div class="pair">
+        <button class="btn" onclick={() => (unsent = 0)}>Stay signed in</button>
+        <button class="btn danger" onclick={() => logout(true)}>Sign out and lose {unsent === 1 ? 'it' : 'them'}</button>
+      </div>
+    {:else}
+      <div><button class="btn" disabled={leaving} onclick={() => logout()}>{leaving ? 'Signing out…' : 'Sign out'}</button></div>
+    {/if}
   </div>
 
   <form class="block" onsubmit={changePassword}>
@@ -132,6 +177,29 @@
   }
   .block p {
     margin: 0;
+  }
+  .pair {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .refused {
+    display: grid;
+    gap: 0.5rem;
+    justify-items: start;
+    padding: 0.75rem 1rem;
+    border-left: 3px solid var(--danger);
+    background: var(--surface);
+  }
+  .refused ul {
+    margin: 0;
+    padding-left: 1.1rem;
+  }
+  .refused pre {
+    max-height: 8rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    margin: 0.25rem 0;
   }
   .themes {
     display: flex;

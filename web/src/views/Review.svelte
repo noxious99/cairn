@@ -1,10 +1,11 @@
 <script lang="ts">
   import NoteSkeleton from '../lib/NoteSkeleton.svelte';
   // Notes due today, one at a time. Keys: d done, s snooze, k keep, a archive, x delete, o open, n skip.
-  import { api, type Hit, type NoteDto, type Status } from '../lib/api';
+  import type { Hit, NoteDto, Status } from '../lib/api';
   import { age, renderMarkdown, shortDate } from '../lib/format';
   import Icon from '../lib/Icon.svelte';
-  import { changed, fail, go, toast, trashNote } from '../lib/state.svelte';
+  import { fail, go, toast, trashNote } from '../lib/state.svelte';
+  import { store } from '../lib/store';
   import { tip } from '../lib/tip';
 
   let due = $state<Hit[]>([]);
@@ -19,7 +20,7 @@
   );
 
   $effect(() => {
-    api
+    store
       .review(50)
       .then((d) => (due = d))
       .catch(fail)
@@ -29,7 +30,7 @@
   $effect(() => {
     const hit = current;
     note = null;
-    if (hit) api.get(hit.id).then((n) => (note = n), fail);
+    if (hit) store.get(hit.id).then((n) => (note = n), fail);
   });
 
   async function act(work: () => Promise<unknown>, message?: string) {
@@ -38,7 +39,6 @@
     try {
       await work();
       if (message) toast(message);
-      changed();
       index++;
     } catch (e) {
       fail(e);
@@ -47,26 +47,26 @@
     }
   }
 
-  const setStatus = (status: Status) => () => api.update(current.id, { status });
+  const setStatus = (status: Status) => () => store.update(current.id, { status });
 
   function done() {
     void act(setStatus('done'));
   }
   function snooze() {
     void act(async () => {
-      const n = await api.snooze(current.id);
+      const n = await store.snooze(current.id);
       toast(`Comes back ${shortDate(n.meta.resurface!)}`);
     });
   }
   function keep() {
     void act(async () => {
-      await api.update(current.id, { status: 'active' });
-      await api.snooze(current.id);
+      await store.update(current.id, { status: 'active' });
+      await store.snooze(current.id);
     }, 'Kept');
   }
   function remove() {
     const { id, title } = current;
-    void act(() => trashNote(id, title, api));
+    void act(() => trashNote(id, title));
   }
   function archive() {
     void act(setStatus('archived'), 'Archived');

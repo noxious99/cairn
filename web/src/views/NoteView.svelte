@@ -1,6 +1,6 @@
 <script lang="ts">
   // One note: read it, edit it, and see what it connects to.
-  import { ApiError, KINDS, STATUSES, api, type Kind, type NoteDto, type NotePatch, type Status } from '../lib/api';
+  import { KINDS, STATUSES, type Kind, type LocalNote, type NotePatch, type Status } from '../lib/api';
   import { NoteSaver, openNotes, pendingMeta, type SaveState } from '../lib/autosave.svelte';
   import { longDate, renderMarkdown, repoName, shortDate } from '../lib/format';
   import NoteSkeleton from '../lib/NoteSkeleton.svelte';
@@ -8,17 +8,18 @@
   import TopicPicker from '../lib/TopicPicker.svelte';
   import Icon from '../lib/Icon.svelte';
   import { KEYS, typingIn } from '../lib/shortcuts';
-  import { back, fail, go, peek, toast, trashNote } from '../lib/state.svelte';
+  import { back, counts, fail, go, net, peek, toast, trashNote } from '../lib/state.svelte';
+  import { store } from '../lib/store';
   import { tip } from '../lib/tip';
   import { untrack } from 'svelte';
 
   // `panel`: shown in the side panel next to a list, rather than as its own page.
   let { id, panel = false }: { id: string; panel?: boolean } = $props();
 
-  let note = $state<NoteDto | null>(null);
+  let note = $state<LocalNote | null>(null);
   let missing = $state(false);
   let editing = $state(false);
-  // What's being edited. Set on load and reload only; save replies never touch them.
+  // What's being edited. Only replaced when the note was changed from outside.
   let body = $state('');
   let title = $state('');
   let tags = $state<string[]>([]);
@@ -31,9 +32,6 @@
   const saveLabels: Record<SaveState, string> = {
     saved: 'Saved',
     waiting: 'Saving…',
-    saving: 'Saving…',
-    offline: 'Not saved yet, retrying',
-    conflict: 'Changed somewhere else',
     failed: 'Not saved',
   };
 
@@ -44,32 +42,42 @@
     return bare === heading.trim() ? rest.join('\n').replace(/^\s*\n/, '') : text;
   }
 
-  /** A save reply: keep the server's details, with changes still queued on top. */
-  function saved(fresh: NoteDto) {
-    note = { ...fresh, meta: { ...fresh.meta, ...pendingMeta(saver?.unsaved ?? {}) } };
-  }
-
-  /** Show a freshly loaded note, replacing whatever was being edited. */
-  function take(n: NoteDto) {
-    note = n;
-    body = n.body;
-    title = n.meta.title;
-    tags = [...(n.meta.tags ?? [])];
-    if (saver) saver.reset(n.version);
-    else saver = new NoteSaver(n.id, n.version, saved);
-    editor?.reset(n.body);
+  /** Show the note as it is now, with changes still queued on top. */
+  function show(n: LocalNote, text: string | null) {
+    const before = note?.meta.title;
+    note = { ...n, meta: { ...n.meta, ...pendingMeta(saver?.unsaved ?? {}) } };
+    if (before === undefined || title.trim() === before) title = note.meta.title;
+    tags = [...(note.meta.tags ?? [])];
+    if (text !== null) {
+      body = text;
+      editor?.reset(text);
+    }
   }
 
   async function load() {
+    const wanted = id;
     try {
-      take(await api.get(id));
-      void api.opened(id).catch(() => {});
-      editing = !note!.body.trim();
+      const n = await store.get(wanted);
+      if (wanted !== id) return;
+      if (!n) return void (missing = true);
+      saver = new NoteSaver(n.id, n, show);
+      show(n, n.body);
+      editing = !n.body.trim();
+      void store.opened(wanted).catch(() => {});
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) missing = true;
-      else fail(e);
+      fail(e);
     }
   }
+
+  // Changed in another window, on another device, or by a list row.
+  $effect(() => {
+    void counts.version;
+    const s = untrack(() => saver);
+    if (!s) return;
+    s.refresh().then((n) => {
+      if (saver === s && !n && !s.dirty) missing = true;
+    }, fail);
+  });
 
   $effect(() => {
     void id;
@@ -94,10 +102,10 @@
       });
   });
 
-  // Closing or hiding the page: save now; on close, without waiting for the reply.
+  // Closing or hiding the page: save now.
   $effect(() => {
-    const hide = () => document.visibilityState === 'hidden' && void saver?.flush();
-    const leave = () => saver?.leave();
+    const leave = () => void saver?.flush();
+    const hide = () => document.visibilityState === 'hidden' && leave();
     document.addEventListener('visibilitychange', hide);
     window.addEventListener('pagehide', leave);
     return () => {
@@ -120,7 +128,7 @@
   async function snooze(days?: number) {
     if (!saver) return;
     try {
-      const n = await saver.run(() => api.snooze(id, days));
+      const n = await saver.run(() => store.snooze(id, days));
       toast(`Comes back ${shortDate(n.meta.resurface!)}`);
     } catch (e) {
       fail(e);
@@ -131,16 +139,17 @@
     if (!note || !saver) return;
     try {
       await saver.flush();
-      await trashNote(note.id, note.meta.title, api);
+      await trashNote(note.id, note.meta.title);
       close();
     } catch (e) {
       fail(e);
     }
   }
 
-  async function loadTheirs() {
+  /** The same part was changed here and somewhere else: which text stays? */
+  async function settle(keep: 'mine' | 'theirs' | 'both') {
     try {
-      take(await api.get(id));
+      await saver?.run(() => store.settle(id, keep));
     } catch (e) {
       fail(e);
     }
@@ -227,8 +236,8 @@
         </select>
         <span class="muted small">{note.short_id}</span>
         {#if saver}
-          <span class="save-state small" class:alert={saver.state === 'conflict' || saver.state === 'failed'} aria-live="polite">
-            {saveLabels[saver.state]}
+          <span class="save-state small" class:alert={saver.state === 'failed'} aria-live="polite">
+            {saver.state === 'saved' && note.pending && net.offline ? 'Saved on this device' : saveLabels[saver.state]}
           </span>
         {/if}
         <span class="spacer"></span>
@@ -238,11 +247,16 @@
           <button class="icon-btn wide-only" use:tip={{ label: 'Close', key: KEYS.close }} onclick={close}><Icon name="close" /></button>
         {/if}
       </div>
-      {#if saver?.state === 'conflict'}
+      {#if note.theirs !== undefined}
         <div class="conflict small">
-          <span>This note was changed somewhere else while you were editing.</span>
-          <button class="btn" onclick={() => saver?.keepMine()}>Keep mine</button>
-          <button class="btn quiet" onclick={loadTheirs}>Load theirs</button>
+          <span>The same part of this note was changed on another device. You're looking at the text from this one.</span>
+          <button class="btn" onclick={() => settle('mine')}>Keep this one</button>
+          <button class="btn" onclick={() => settle('theirs')}>Use the other</button>
+          <button class="btn" onclick={() => settle('both')}>Keep both</button>
+          <details>
+            <summary>Show the other text</summary>
+            <pre>{note.theirs}</pre>
+          </details>
         </div>
       {/if}
       <textarea
@@ -407,6 +421,20 @@
   .conflict span {
     flex: 1;
     min-width: 12rem;
+  }
+  .conflict details {
+    flex-basis: 100%;
+  }
+  .conflict summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .conflict pre {
+    margin: 0.5rem 0 0;
+    max-height: 16rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .save-state.alert {
     color: var(--danger);

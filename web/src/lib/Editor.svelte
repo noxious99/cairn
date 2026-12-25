@@ -121,9 +121,16 @@
    */
   export function reset(text: string) {
     value = text;
-    if (view && view.state.doc.toString() !== text) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
-    }
+    if (!view) return;
+    const old = view.state.doc.toString();
+    if (old === text) return;
+    // Only the part that differs, so the caret stays where it is.
+    const most = Math.min(old.length, text.length);
+    let from = 0;
+    while (from < most && old[from] === text[from]) from++;
+    let end = 0;
+    while (end < most - from && old[old.length - 1 - end] === text[text.length - 1 - end]) end++;
+    view.dispatch({ changes: { from, to: old.length - end, insert: text.slice(from, text.length - end) } });
   }
 </script>
 

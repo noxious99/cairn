@@ -1,17 +1,18 @@
 <script lang="ts">
   // New notes land here. Keep them (active), finish them (done) or archive them.
-  import { api, type Hit } from '../lib/api';
+  import type { Hit } from '../lib/api';
   import Capture from '../lib/Capture.svelte';
   import NoteRow from '../lib/NoteRow.svelte';
   import Skeleton from '../lib/Skeleton.svelte';
   import { counts, fail } from '../lib/state.svelte';
+  import { store } from '../lib/store';
 
   let hits = $state<Hit[]>([]);
   let loaded = $state(false);
 
   $effect(() => {
     void counts.version;
-    api
+    store
       .search('is:inbox', 'recent', 200)
       .then((h) => (hits = h))
       .catch(fail)

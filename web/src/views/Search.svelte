@@ -1,15 +1,18 @@
 <script lang="ts">
   // Search (best match first) and "All notes" (newest first), with kind and status filters.
-  import { KINDS, STATUSES, api, type Hit, type Kind, type Status } from '../lib/api';
+  import { KINDS, STATUSES, type Hit, type Kind, type Point, type Status } from '../lib/api';
   import NoteRow from '../lib/NoteRow.svelte';
+  import PointRow from '../lib/PointRow.svelte';
   import Skeleton from '../lib/Skeleton.svelte';
-  import { counts, fail, net, route } from '../lib/state.svelte';
+  import { counts, fail, route } from '../lib/state.svelte';
+  import { store } from '../lib/store';
 
   let { all = false }: { all?: boolean } = $props();
 
   let kind = $state<Kind | null>(null);
   let status = $state<Status | null>(null);
   let hits = $state<Hit[]>([]);
+  let points = $state<Point[]>([]);
   let loaded = $state(false);
 
   const text = $derived(all ? '' : (route.query.get('q') ?? ''));
@@ -18,23 +21,22 @@
   $effect(() => {
     void counts.version;
     const q = query;
+    let stale = false;
     if (!all && !q.trim()) {
       hits = [];
+      points = [];
       loaded = true;
       return;
     }
-    const timer = setTimeout(() => {
-      net.searching = true;
-      api
-        .search(q, all || !text.trim() ? 'recent' : 'score', 100)
-        .then((h) => (hits = h))
-        .catch(fail)
-        .finally(() => {
-          loaded = true;
-          net.searching = false;
-        });
-    }, 120);
-    return () => clearTimeout(timer);
+    const found = [
+      store.search(q, all || !text.trim() ? 'recent' : 'score', 100).then((h) => stale || (hits = h)),
+      // Kind and status are about notes; with one chosen, points don't apply.
+      (all || kind || status ? Promise.resolve([]) : store.findPoints(text)).then((p) => stale || (points = p)),
+    ];
+    Promise.all(found)
+      .catch(fail)
+      .finally(() => (loaded = true));
+    return () => void (stale = true);
   });
 
   const kindLabels: Record<Kind, string> = { note: 'Notes', snippet: 'Snippets', idea: 'Ideas', fix: 'Fixes', todo: 'To dos' };
@@ -79,10 +81,17 @@
     </div>
   {:else if !loaded}
     <Skeleton rows={6} label="Searching" />
-  {:else if hits.length === 0}
+  {:else if hits.length === 0 && points.length === 0}
     <p class="empty">No notes match. Try fewer words, or remove a filter.</p>
   {:else}
-    <ul class="list">
+    {#if points.length}
+      <h2 class="sub">Study points</h2>
+      <ul class="list points">
+        {#each points as point (point.id)}<PointRow {point} />{/each}
+      </ul>
+      {#if hits.length}<h2 class="sub">Notes</h2>{/if}
+    {/if}
+    <ul class="list" class:none={!hits.length}>
       {#each hits as hit, i (hit.id)}
         <NoteRow
           bind:hit={hits[i]}
@@ -101,6 +110,13 @@
     align-items: baseline;
     gap: 0.6rem;
     margin: 0.5rem 0 0.75rem;
+  }
+  .sub {
+    font-size: 1.25rem;
+    margin: 1.25rem 0 0.4rem;
+  }
+  .none {
+    display: none;
   }
   .filters {
     display: flex;

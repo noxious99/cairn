@@ -1,49 +1,21 @@
 // Topics (tags added to notes as chips) and their groups, shared by the rail's
 // tree, the topic picker and the Topics page. Reloaded whenever notes change.
 
-import { api, type Topics } from './api';
+import type { Topics } from './api';
+import { store } from './store';
 
-// The last topics seen are kept on the device, so the menu's tree shows at once
-// and is refreshed when the server answers.
-const KEY = 'cairn.topics';
-
-function remembered(): Topics | null {
-  try {
-    const raw = localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as Topics) : null;
-  } catch {
-    return null;
-  }
-}
-
-const start = remembered();
-
-export const topics = $state<{ data: Topics; loaded: boolean; error: string | null }>({
-  data: start ?? { groups: [], ungrouped: [], hashtags: [] },
-  loaded: start !== null,
-  error: null,
+export const topics = $state<{ data: Topics; loaded: boolean }>({
+  data: { groups: [], ungrouped: [], hashtags: [] },
+  loaded: false,
 });
 
-let loading: Promise<void> | null = null;
-
-export function loadTopics(): Promise<void> {
-  loading ??= api
-    .topics()
-    .then((t) => {
-      topics.data = t;
-      topics.loaded = true;
-      topics.error = null;
-      try {
-        localStorage.setItem(KEY, JSON.stringify(t));
-      } catch {
-        /* no storage: loads fresh each time */
-      }
-    })
-    .catch((e) => {
-      topics.error = e instanceof Error ? e.message : String(e);
-    })
-    .finally(() => (loading = null));
-  return loading;
+export async function loadTopics(): Promise<void> {
+  try {
+    topics.data = await store.topics();
+    topics.loaded = true;
+  } catch {
+    /* signed out meanwhile */
+  }
 }
 
 /** Every topic, most used first. */

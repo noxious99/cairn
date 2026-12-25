@@ -5,7 +5,8 @@
   import { forceCollide, forceX, forceY } from 'd3-force-3d';
   import ForceGraph from 'force-graph';
   import { untrack } from 'svelte';
-  import { api, type Graph, type GraphNode, type Kind } from '../lib/api';
+  import type { Graph, GraphNode, Kind } from '../lib/api';
+  import { store } from '../lib/store';
   import CairnLoader from '../lib/CairnLoader.svelte';
   import Icon from '../lib/Icon.svelte';
   import { fail, go, peek, peeked } from '../lib/state.svelte';
@@ -28,7 +29,7 @@
   const linkCount = $derived(data?.edges.filter((e) => e.kind === 'link').length ?? 0);
 
   $effect(() => {
-    api.graph().then((g) => (data = g), fail);
+    store.graph().then((g) => (data = g), fail);
   });
 
   // ------------------------------------------------------------- drawing state
