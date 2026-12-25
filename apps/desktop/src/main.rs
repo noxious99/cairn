@@ -1,19 +1,56 @@
-//! Cairn desktop: the web UI in a window, a tray icon, Ctrl+Shift+Space to
-//! capture a note from anywhere (pre-filled with the clipboard and the title of
-//! the window you were in), and a corner card for things put on the Shelf from
-//! your other devices.
+//! Cairn desktop: the web UI in a window, a tray icon, Ctrl+Shift+Space for a
+//! one-line bar over whatever you're reading (with what's highlighted there and the
+//! window's title), a bigger window for whole notes, and a corner card for things
+//! put on the Shelf from your other devices.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod front;
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent,
+};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 
-/// Clipboard text longer than this isn't pre-filled (probably not meant as a note).
-const MAX_PREFILL: usize = 20_000;
+#[cfg(windows)]
+use front::Front;
+
+/// Reading the window in front is only done on Windows so far.
+#[cfg(not(windows))]
+mod front {
+    #[derive(Debug, Clone)]
+    pub struct Front {
+        pub title: String,
+    }
+    impl Front {
+        pub fn highlighted(&self) -> Option<String> {
+            None
+        }
+        pub fn focus(&self) {}
+    }
+    pub fn window() -> Option<Front> {
+        None
+    }
+}
+#[cfg(not(windows))]
+use front::Front;
+
+/// The window the bar was opened over, to give the keyboard back to.
+#[derive(Default)]
+struct Before(Mutex<Option<Front>>);
+
+/// The bar's width, and how far down the screen it sits.
+const STRIP_WIDTH: f64 = 640.0;
+const STRIP_DOWN: f64 = 0.22;
 
 /// The corner card's width and its gap from the screen edges, in logical pixels.
 const CARD_WIDTH: f64 = 380.0;
@@ -43,39 +80,123 @@ fn show_page(app: &AppHandle, hash: &str) {
     show_main(app);
 }
 
-/// Open the quick-capture window, filled with the clipboard and the title of
-/// whatever window was in front.
-fn open_quick(app: &AppHandle) {
-    let from = foreground_title().unwrap_or_default();
-    let mut text = app.clipboard().read_text().unwrap_or_default();
-    if text.len() > MAX_PREFILL {
-        text.clear();
+/// Open one of the small windows on its page. The number makes every address
+/// different, so the page notices being opened again.
+fn go_to(w: &WebviewWindow, page: &str, params: &[(&str, &str)]) {
+    static OPENED: AtomicU32 = AtomicU32::new(1);
+    let mut hash = format!("#/{page}?n={}", OPENED.fetch_add(1, Ordering::Relaxed));
+    for (name, value) in params.iter().filter(|(_, v)| !v.is_empty()) {
+        hash.push_str(&format!("&{name}={}", encode(value)));
     }
-    let Some(w) = app.get_webview_window("quick") else {
-        return;
-    };
-    let from = if from == "Quick note" || from == "Cairn" {
-        String::new()
-    } else {
-        from
-    };
-    let hash = format!("#/quick?text={}&from={}", encode(&text), encode(&from));
     let script = format!(
         "location.hash = {};",
         serde_json::to_string(&hash).unwrap_or_default()
     );
     let _ = w.eval(&script);
-    let _ = w.center();
+}
+
+/// Open the bar over the window in front.
+fn open_strip(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("strip")
+        && w.is_visible().unwrap_or(false)
+    {
+        let _ = w.set_focus();
+        return;
+    }
+    // Which window it is must be asked now; what's highlighted there may take a
+    // moment, so that's done off the main thread.
+    let front = front::window();
+    let app = app.clone();
+    thread::spawn(move || {
+        let quote = front.as_ref().and_then(Front::highlighted);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || show_strip(&handle, front, quote));
+    });
+}
+
+fn show_strip(app: &AppHandle, front: Option<Front>, quote: Option<String>) {
+    let Some(w) = app.get_webview_window("strip") else {
+        return;
+    };
+    let title = front.as_ref().map(|f| f.title.clone()).unwrap_or_default();
+    *app.state::<Before>().0.lock().unwrap() = front;
+    go_to(
+        &w,
+        "strip",
+        &[("from", &title), ("quote", &quote.unwrap_or_default())],
+    );
+    // On the screen the mouse is on.
+    let monitor = app
+        .cursor_position()
+        .ok()
+        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| w.primary_monitor().ok().flatten());
+    if let Some(m) = monitor {
+        let area = m.work_area();
+        let width = (STRIP_WIDTH * m.scale_factor()).round() as i32;
+        let _ = w.set_position(PhysicalPosition::new(
+            area.position.x + (area.size.width as i32 - width) / 2,
+            area.position.y + (f64::from(area.size.height) * STRIP_DOWN) as i32,
+        ));
+    }
     let _ = w.show();
     let _ = w.set_focus();
 }
 
-/// Called by the quick window after saving or on Esc.
+/// Hide a small window and carry on where you were.
+fn put_away(app: &AppHandle, label: &str) {
+    let Some(w) = app.get_webview_window(label) else {
+        return;
+    };
+    let before = app.state::<Before>().0.lock().unwrap().take();
+    if let Some(front) = before
+        && w.is_focused().unwrap_or(false)
+    {
+        front.focus();
+    }
+    let _ = w.hide();
+}
+
+/// Called by the bar after saving or on Esc.
 #[tauri::command]
-fn hide_quick(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("quick") {
+fn hide_strip(app: AppHandle) {
+    put_away(&app, "strip");
+}
+
+/// Called by the bar when what's in it changes height.
+#[tauri::command]
+fn size_strip(app: AppHandle, height: f64) -> Result<(), String> {
+    let w = app.get_webview_window("strip").ok_or("no bar window")?;
+    w.set_size(LogicalSize::new(STRIP_WIDTH, height.clamp(40.0, 480.0)))
+        .map_err(|e| e.to_string())
+}
+
+/// Tab in the bar: carry on in the full capture window.
+#[tauri::command]
+fn expand_strip(app: AppHandle, text: String, from: String, subject: String) {
+    show_quick(
+        &app,
+        &[("text", &text), ("from", &from), ("subject", &subject)],
+    );
+    if let Some(w) = app.get_webview_window("strip") {
         let _ = w.hide();
     }
+}
+
+/// Open the full capture window. What was left in it last time is still there.
+fn show_quick(app: &AppHandle, params: &[(&str, &str)]) {
+    if let Some(w) = app.get_webview_window("quick") {
+        go_to(&w, "quick", params);
+        let _ = w.center();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Called by the full capture window after saving or on Esc.
+#[tauri::command]
+fn hide_quick(app: AppHandle) {
+    put_away(&app, "quick");
 }
 
 /// Show the Shelf card in the bottom-right corner, `height` logical pixels tall,
@@ -187,27 +308,6 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// Title of the window in front (e.g. "Rust lifetimes - Google Chrome").
-#[cfg(windows)]
-fn foreground_title() -> Option<String> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
-    // SAFETY: plain Win32 calls; the buffer outlives the call and its length is passed.
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            return None;
-        }
-        let mut buf = [0u16; 512];
-        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
-    }
-}
-
-#[cfg(not(windows))]
-fn foreground_title() -> Option<String> {
-    None
-}
-
 fn main() {
     tauri::Builder::default()
         // A second launch just brings the running app forward.
@@ -220,37 +320,47 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if shortcut == &quick_shortcut() && event.state() == ShortcutState::Pressed {
-                        open_quick(app);
+                        open_strip(app);
                     }
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            hide_quick, show_card, hide_card, open_link, copy_text
+            hide_strip,
+            size_strip,
+            expand_strip,
+            hide_quick,
+            show_card,
+            hide_card,
+            open_link,
+            copy_text
         ])
+        .manage(Before::default())
         .setup(|app| {
             if let Err(e) = app.global_shortcut().register(quick_shortcut()) {
                 eprintln!("couldn't register Ctrl+Shift+Space (another app may own it): {e}");
             }
 
             let open = MenuItem::with_id(app, "open", "Open Cairn", true, None::<&str>)?;
-            let quick = MenuItem::with_id(
+            let point = MenuItem::with_id(
                 app,
-                "quick",
-                "Quick note  (Ctrl+Shift+Space)",
+                "point",
+                "Study point  (Ctrl+Shift+Space)",
                 true,
                 None::<&str>,
             )?;
+            let quick = MenuItem::with_id(app, "quick", "New note", true, None::<&str>)?;
             let shelf = MenuItem::with_id(app, "shelf", "Shelf", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Cairn", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quick, &shelf, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &point, &quick, &shelf, &quit])?;
             let mut tray = TrayIconBuilder::with_id("cairn")
                 .tooltip("Cairn")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main(app),
-                    "quick" => open_quick(app),
+                    "point" => open_strip(app),
+                    "quick" => show_quick(app, &[]),
                     "shelf" => show_page(app, "#/shelf"),
                     "quit" => app.exit(0),
                     _ => {}
@@ -277,7 +387,8 @@ fn main() {
                 api.prevent_close();
                 let _ = window.hide();
             }
-            WindowEvent::Focused(false) if window.label() == "quick" => {
+            // Clicking elsewhere puts these away; what's typed in them is kept.
+            WindowEvent::Focused(false) if matches!(window.label(), "strip" | "quick") => {
                 let _ = window.hide();
             }
             _ => {}

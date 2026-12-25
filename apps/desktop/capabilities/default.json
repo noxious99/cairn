@@ -4,6 +4,7 @@
   "description": "What the Cairn pages may do: show/hide their own windows.",
   "windows": [
     "main",
+    "strip",
     "quick",
     "card"
   ],

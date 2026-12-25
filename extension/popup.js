@@ -1,4 +1,5 @@
-import { call, noteFrom, saveSettings, selectionIn, settings } from './cairn.js';
+import { call, noteFrom, pointFrom, saveSettings, selectionIn, settings } from './cairn.js';
+import { save, sendWaiting, waiting } from './outbox.js';
 
 const $ = (id) => document.getElementById(id);
 const say = (text, error = false) => {
@@ -8,6 +9,7 @@ const say = (text, error = false) => {
 
 let step = 'name'; // name → password (existing account) or create (new account)
 let tab;
+let selected = '';
 
 async function showSave(s) {
   $('signin').hidden = true;
@@ -15,8 +17,12 @@ async function showSave(s) {
   $('who').textContent = s.username;
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   $('from').textContent = tab?.title ? `From ${tab.title}` : '';
-  $('text').value = tab ? await selectionIn(tab.id) : '';
+  selected = tab ? await selectionIn(tab.id) : '';
+  $('text').value = selected;
   $('text').focus();
+  await sendWaiting();
+  const left = (await waiting()).length;
+  if (left) say(`${left} saved here, not sent yet. The server isn't answering.`);
 }
 
 function showSignIn(s) {
@@ -78,9 +84,17 @@ $('save-form').addEventListener('submit', async (e) => {
   $('save-button').disabled = true;
   say('Saving…');
   try {
-    const note = noteFrom({ text: $('text').value, url: tab?.url, title: tab?.title, kind: $('kind').value });
-    const saved = await call('POST', '/api/notes', note);
-    say(`Saved: ${saved.meta.title}`);
+    const text = $('text').value;
+    const from = { url: tab?.url, title: tab?.title };
+    if ($('kind').value === 'point') {
+      // Left as it was selected, it's a quote; anything else is your own words.
+      const body = pointFrom(text === selected ? { quote: text, text: text ? '' : tab?.title, ...from } : { text, ...from });
+      const p = await save('/api/points', body);
+      say(!p ? "Kept in this browser. It's sent when the server answers." : p.subject ? `To study: #${p.subject}` : 'To study (no subject)');
+    } else {
+      const saved = await save('/api/notes', noteFrom({ text, ...from, kind: $('kind').value }));
+      say(saved ? `Saved: ${saved.meta.title}` : "Kept in this browser. It's sent when the server answers.");
+    }
     setTimeout(() => window.close(), 900);
   } catch (err) {
     say(err.message, true);
