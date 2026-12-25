@@ -5,6 +5,7 @@ mod client;
 mod editor;
 mod output;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -14,6 +15,9 @@ use std::str::FromStr;
 use anstream::{eprintln, println};
 use anyhow::{Context, Result, bail};
 use cairn_core::import::Candidate;
+use cairn_core::library::{Library, PointView, Stored, Writes};
+use cairn_core::points::{NewPoint, PointEdit, PointStatus};
+use cairn_core::sync::{Outcome, Push, PushReply, StoredPoint};
 use cairn_core::{Hit, Kind, Note, NotePatch, SourceType, Stats, Status, TagCount};
 use cairn_server::api::{
     ChangePassword, CheckUsername, Credentials, ImportResult, NoteDto, NoteInput, Session,
@@ -21,7 +25,7 @@ use cairn_server::api::{
 };
 use clap::{Args, Parser, Subcommand};
 
-use client::{Api, Config, encode};
+use client::{Api, Config, Queued, encode};
 
 #[derive(Parser)]
 #[command(name = "tn", version, about = "Cairn: capture, link and find notes")]
@@ -49,6 +53,17 @@ enum Command {
     /// Save a new note (text, "-" for stdin, or nothing to open your editor)
     #[command(visible_alias = "a")]
     Add(AddArgs),
+    /// Save one line to study later, apart from your notes
+    #[command(visible_alias = "p")]
+    Point(PointArgs),
+    /// Go through your study points: got it, not yet, or write the answer
+    Study {
+        /// Only this subject
+        subject: Option<String>,
+        /// List them instead, with the ones coming back later
+        #[arg(short, long)]
+        list: bool,
+    },
     /// Search notes, best match first
     #[command(visible_alias = "f", after_help = QUERY_HELP)]
     Find {
@@ -139,6 +154,22 @@ struct AddArgs {
     /// Don't record the current git repo and branch
     #[arg(long)]
     no_context: bool,
+}
+
+#[derive(Args)]
+struct PointArgs {
+    /// What to look at again; a #subject in it is where it goes. "-" reads stdin.
+    #[arg(required = true)]
+    text: Vec<String>,
+    /// The topic to study it under [default: the one this source had last, or the
+    /// last one used in the past two hours]
+    #[arg(short, long)]
+    subject: Option<String>,
+    /// The book, page or lecture it's from
+    #[arg(short, long)]
+    from: Option<String>,
+    #[arg(short, long)]
+    url: Option<String>,
 }
 
 #[derive(Args)]
@@ -237,13 +268,15 @@ fn run(cli: Cli) -> Result<()> {
         && sent > 0
         && !json
     {
-        output::dim(&format!("sent {sent} queued note(s)"));
+        output::dim(&format!("sent {sent} saved earlier"));
     }
 
     match cli.command {
         Command::Login { .. } | Command::Logout => unreachable!(),
         Command::Passwd => passwd(&api),
         Command::Add(args) => add(&api, args, json),
+        Command::Point(args) => point(&api, args, json),
+        Command::Study { subject, list } => study(&api, subject, list, json),
         Command::Find { query, limit } => {
             let hits: Vec<Hit> = api.get(&format!(
                 "/api/notes?order=score&limit={limit}&q={}",
@@ -360,7 +393,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Status => {
             let user: User = api.get("/api/auth/me")?;
             let stats: Stats = api.get("/api/stats")?;
-            let queued = client::queued()?.len();
+            let queued = client::queued()?;
             if json {
                 println!(
                     "{}",
@@ -373,6 +406,9 @@ fn run(cli: Cli) -> Result<()> {
                     "notes   {} ({} in inbox, {} due for review)",
                     stats.notes, stats.inbox, stats.due
                 );
+                if stats.study > 0 {
+                    println!("study   {} point(s) (`tn study`)", stats.study);
+                }
                 if stats.trash > 0 {
                     println!("trash   {} (`tn trash`)", stats.trash);
                 }
@@ -572,19 +608,164 @@ fn add(api: &Api, args: AddArgs, json: bool) -> Result<()> {
         input.branch = git.branch;
     }
 
-    match api.create_quick::<NoteDto>(&input) {
-        Ok(note) => finish(&note, "saved", json),
-        Err(e) if e.to_string().starts_with("can't reach") || e.to_string().contains("in time") => {
-            client::enqueue(&input)?;
-            if json {
-                println!("{}", serde_json::json!({ "queued": true }));
-            } else {
-                output::saved("queued", "", "server unreachable; it'll be sent next time");
-            }
+    match client::save::<NoteDto>(api, Queued::Note(input))? {
+        Some(note) => finish(&note, "saved", json),
+        None => kept(json),
+    }
+}
+
+/// Said when the server didn't answer.
+fn kept(json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::json!({ "queued": true }));
+    } else {
+        output::saved(
+            "queued",
+            "",
+            "the server didn't answer; it'll be sent next time",
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- study points
+
+fn point(api: &Api, args: PointArgs, json: bool) -> Result<()> {
+    let text = if args.text == ["-"] {
+        std::io::read_to_string(std::io::stdin()).context("reading stdin")?
+    } else {
+        args.text.join(" ")
+    };
+    let new = NewPoint {
+        text,
+        subject: args.subject,
+        source: args.from,
+        url: args.url,
+        ..NewPoint::default()
+    };
+    match client::save::<PointView>(api, Queued::Point(new))? {
+        None => kept(json),
+        Some(p) if json => {
+            println!("{}", serde_json::to_string_pretty(&p)?);
             Ok(())
         }
-        Err(e) => Err(e),
+        Some(p) => {
+            let subject = p.point.subject.as_deref();
+            output::saved(
+                "to study",
+                "",
+                &format!(
+                    "{}  {}",
+                    p.label,
+                    subject.map_or("(no subject)".into(), |s| format!("#{s}"))
+                ),
+            );
+            Ok(())
+        }
     }
+}
+
+/// Send what a [`Library`] made of a decision.
+fn push(api: &Api, w: Writes) -> Result<()> {
+    let reply: PushReply = api.post(
+        "/api/changes",
+        &Push {
+            since: None,
+            changes: w.changes,
+        },
+    )?;
+    for r in reply.results {
+        if r.outcome == Outcome::Refused {
+            bail!("{}", r.message.unwrap_or_else(|| "not accepted".into()));
+        }
+    }
+    Ok(())
+}
+
+fn study(api: &Api, subject: Option<String>, list: bool, json: bool) -> Result<()> {
+    let subject = subject.map(|s| cairn_core::links::normalize_tag(&s));
+    let mut points: Vec<PointView> = api.get("/api/points")?;
+    points.retain(|p| {
+        p.point.status == PointStatus::Open
+            && (list || p.ready)
+            && (subject.is_none() || p.point.subject == subject)
+    });
+    if json {
+        println!("{}", serde_json::to_string_pretty(&points)?);
+        return Ok(());
+    }
+    if points.is_empty() {
+        output::dim("nothing to study now");
+        return Ok(());
+    }
+    if list || !std::io::stdin().is_terminal() {
+        for p in &points {
+            output::point_line(p);
+        }
+        return Ok(());
+    }
+    // The same rules as in the app, over just these points.
+    let library = Library::load(Stored {
+        points: points
+            .iter()
+            .map(|p| StoredPoint {
+                point: p.point.clone(),
+                seq: 0,
+            })
+            .collect(),
+        ..Stored::default()
+    });
+    let total = points.len();
+    for (i, p) in points.iter().enumerate() {
+        println!();
+        output::dim(&format!("{}/{}", i + 1, total));
+        output::point_line(p);
+        if !p.point.text.is_empty()
+            && let Some(quote) = &p.point.quote
+        {
+            for line in quote.lines().take(8) {
+                output::dim(&format!("  > {line}"));
+            }
+        }
+        if let Some(url) = &p.point.url {
+            output::dim(&format!("  {url}"));
+        }
+        let id = p.point.id.as_str();
+        loop {
+            let answer =
+                prompt("[g]ot it  [n]ot yet  [w]rite the answer  [enter] skip  [q]uit > ")?
+                    .to_lowercase();
+            match answer.as_str() {
+                "g" => {
+                    let done = PointEdit {
+                        status: Some(PointStatus::Done),
+                        ..PointEdit::default()
+                    };
+                    push(api, library.edit_point(id, done))?;
+                }
+                "n" => {
+                    let w = library.not_yet(id)?;
+                    push(api, w)?;
+                    output::dim("  back tomorrow, or later if you've put it off before");
+                }
+                "w" => {
+                    let text = write_in_editor()?;
+                    if text.trim().is_empty() {
+                        output::dim("  nothing written");
+                        continue;
+                    }
+                    push(api, library.answer(id, &text)?)
+                        .with_context(|| format!("your answer wasn't saved:\n{text}\n"))?;
+                    output::dim("  saved as a note");
+                }
+                "q" => return Ok(()),
+                "" => {}
+                _ => continue,
+            }
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Write a new note in the editor, using a draft file that survives if something fails.
@@ -879,6 +1060,7 @@ fn trash(api: &Api, action: Option<TrashAction>, json: bool) -> Result<()> {
 fn to_input(c: Candidate) -> NoteInput {
     let n = c.note;
     NoteInput {
+        id: None,
         body: n.body,
         title: n.title,
         kind: Some(n.kind),
@@ -972,13 +1154,64 @@ fn export(api: &Api, dir: &std::path::Path, json: bool) -> Result<()> {
         fs::write(&path, note.to_markdown()?)
             .with_context(|| format!("writing {}", path.display()))?;
     }
+    let points: Vec<PointView> = api.get("/api/points")?;
+    if !points.is_empty() {
+        let path = dir.join("study-points.md");
+        fs::write(&path, points_markdown(&points))
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
     if json {
         println!(
             "{}",
-            serde_json::json!({ "exported": notes.len(), "dir": dir })
+            serde_json::json!({ "exported": notes.len(), "points": points.len(), "dir": dir })
         );
     } else {
-        println!("exported {} notes to {}", notes.len(), dir.display());
+        println!(
+            "exported {} notes and {} study points to {}",
+            notes.len(),
+            points.len(),
+            dir.display()
+        );
     }
     Ok(())
+}
+
+/// Study points as one Markdown checklist, under their subjects.
+fn points_markdown(points: &[PointView]) -> String {
+    let mut by_subject: BTreeMap<&str, Vec<&PointView>> = BTreeMap::new();
+    for p in points {
+        by_subject
+            .entry(p.point.subject.as_deref().unwrap_or("No subject"))
+            .or_default()
+            .push(p);
+    }
+    let mut out = String::from("# Study points\n");
+    for (subject, points) in by_subject {
+        out.push_str(&format!("\n## {subject}\n\n"));
+        for p in points {
+            let tick = if p.point.status == PointStatus::Done {
+                'x'
+            } else {
+                ' '
+            };
+            let text = if p.point.text.is_empty() {
+                &p.label
+            } else {
+                &p.point.text
+            };
+            out.push_str(&format!("- [{tick}] {}", text.replace('\n', "\n  ")));
+            match (&p.place, &p.point.url) {
+                (Some(place), Some(url)) => out.push_str(&format!(" ([{place}]({url}))")),
+                (Some(place), None) => out.push_str(&format!(" ({place})")),
+                _ => {}
+            }
+            out.push('\n');
+            // Without words of its own, the quote is already the text.
+            let quote = p.point.quote.as_deref().filter(|q| *q != text);
+            for line in quote.iter().flat_map(|q| q.lines()) {
+                out.push_str(&format!("  > {line}\n"));
+            }
+        }
+    }
+    out
 }

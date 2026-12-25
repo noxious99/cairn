@@ -2,6 +2,7 @@
 
 use anstream::println;
 use anstyle::{AnsiColor, Style};
+use cairn_core::library::PointView;
 use cairn_core::model::{HIGHLIGHT_END, HIGHLIGHT_START};
 use cairn_core::{Hit, Kind};
 use chrono::{DateTime, Utc};
@@ -65,6 +66,24 @@ pub fn hit_line(hit: &Hit) {
         stars(hit.priority),
         hit.title,
         extra.join(" · "),
+    );
+}
+
+/// One line per study point: `what is entropy?  #physics · thermo.pdf · 2d`
+pub fn point_line(p: &PointView) {
+    let mut extra = Vec::new();
+    if let Some(s) = &p.point.subject {
+        extra.push(format!("#{s}"));
+    }
+    extra.extend(p.place.clone());
+    extra.push(age(p.point.created));
+    if let Some(due) = p.point.due.filter(|_| !p.ready) {
+        extra.push(format!("back {due}"));
+    }
+    println!(
+        "{BOLD}{}{BOLD:#}  {DIM}{}{DIM:#}",
+        p.label,
+        extra.join(" · ")
     );
 }
 
