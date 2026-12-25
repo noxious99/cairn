@@ -31,7 +31,12 @@ pub fn snooze(note: &mut Note, days: Option<i64>) {
     let days = days
         .unwrap_or_else(|| next_interval(note.meta.reviews))
         .max(1);
-    note.meta.resurface = Some(today() + Duration::days(days));
+    snooze_until(note, today() + Duration::days(days));
+}
+
+/// Bring the note back on `day`, and count the snooze.
+pub fn snooze_until(note: &mut Note, day: NaiveDate) {
+    note.meta.resurface = Some(day);
     note.meta.reviews = note.meta.reviews.saturating_add(1);
     if note.meta.status == Status::Done || note.meta.status == Status::Archived {
         note.meta.status = Status::Active;

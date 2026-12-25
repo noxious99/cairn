@@ -278,7 +278,7 @@ impl Db {
         filter: &str,
         edit: impl Fn(&mut Vec<String>),
     ) -> Result<u64> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_for(user_id).await?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {NOTE_COLUMNS} FROM notes n
              WHERE n.user_id = $1 AND n.deleted_at IS NULL AND {filter} FOR UPDATE"
@@ -303,6 +303,19 @@ impl Db {
         Ok(changed)
     }
 
+    /// Put the points studied under one subject under another, or none.
+    async fn move_subject(&self, user_id: &str, from: &str, to: Option<&str>) -> Result<()> {
+        let mut tx = self.begin_for(user_id).await?;
+        sqlx::query("UPDATE points SET subject = $3 WHERE user_id = $1 AND subject = $2")
+            .bind(user_id)
+            .bind(from)
+            .bind(to)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Rename a topic on every note. Renaming to a topic that exists merges the
     /// two. The group goes with it unless the new name already has one.
     pub async fn rename_topic(&self, user_id: &str, from: &str, to: &str) -> Result<Changed> {
@@ -319,6 +332,7 @@ impl Db {
                 }
             })
             .await?;
+        self.move_subject(user_id, &from, Some(&to)).await?;
         sqlx::query(
             "UPDATE tag_group_members SET tag = $3 WHERE user_id = $1 AND tag = $2
                AND NOT EXISTS (SELECT 1 FROM tag_group_members WHERE user_id = $1 AND tag = $3)",
@@ -344,6 +358,7 @@ impl Db {
                 tags.retain(|t| *t != tag)
             })
             .await?;
+        self.move_subject(user_id, &tag, None).await?;
         sqlx::query("DELETE FROM tag_group_members WHERE user_id = $1 AND tag = $2")
             .bind(user_id)
             .bind(&tag)

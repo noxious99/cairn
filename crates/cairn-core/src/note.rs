@@ -159,7 +159,7 @@ impl Frontmatter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub meta: Frontmatter,
     pub body: String,
@@ -197,6 +197,14 @@ pub fn new_id() -> String {
     Ulid::generate().to_string()
 }
 
+/// Whether `id` looks like one of ours: a ULID.
+pub fn is_id(id: &str) -> bool {
+    id.len() == 26
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
 impl Note {
     pub fn create(new: NewNote) -> Note {
         let body = clean_body(&new.body);
@@ -222,6 +230,19 @@ impl Note {
         });
         meta.imported = new.imported;
         Note { meta, body }
+    }
+
+    /// Bring a note made elsewhere into the shape [`Note::create`] gives.
+    pub fn clean(&mut self) {
+        self.body = clean_body(&self.body);
+        let title = self.meta.title.trim();
+        self.meta.title = if title.is_empty() {
+            derive_title(&self.body)
+        } else {
+            title.to_string()
+        };
+        self.meta.priority = self.meta.priority.min(MAX_PRIORITY);
+        self.meta.tags = normalize_tags(&self.meta.tags);
     }
 
     /// Change status; finished notes stop coming back for review.

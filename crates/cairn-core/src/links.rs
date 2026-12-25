@@ -1,19 +1,19 @@
 //! Extracting graph edges from a note body: `[[wikilinks]]` and `#tags`.
 
-use std::sync::LazyLock;
+// Written by hand rather than with regular expressions: this also runs in the
+// browser, where a regex engine would be most of the download.
 
-use regex::Regex;
-
-/// `[[Target]]`, `[[Target|label]]`, `[[Target#heading]]` -> "Target"
-static WIKILINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|[^\[\]]*)?\]\]").unwrap());
-
-/// `#tag` at the start of a line or after whitespace. Must start with a letter,
-/// so `# Heading`, `#123` and `url#anchor` are not tags.
-static HASHTAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|\s)#(\p{L}[\p{L}\p{N}_/-]*)").unwrap());
-
-static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]*`").unwrap());
+/// Remove `code` spans from a line. A backtick with no partner stays.
+fn strip_inline_code(line: &str, out: &mut String) {
+    let mut rest = line;
+    while let Some(open) = rest.find('`')
+        && let Some(len) = rest[open + 1..].find('`')
+    {
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 1 + len + 1..];
+    }
+    out.push_str(rest);
+}
 
 /// Remove fenced code blocks and inline code so `#include` or `[[x]]` inside code
 /// don't become tags or links.
@@ -27,32 +27,59 @@ fn strip_code(body: &str) -> String {
             continue;
         }
         if !in_fence {
-            out.push_str(&INLINE_CODE.replace_all(line, ""));
+            strip_inline_code(line, &mut out);
             out.push('\n');
         }
     }
     out
 }
 
+/// `[[Target]]`, `[[Target|label]]`, `[[Target#heading]]` -> "Target". `text` is
+/// what's between the brackets.
+fn link_target(text: &str) -> Option<&str> {
+    let target = text.split(['|', '#']).next()?.trim();
+    (!target.is_empty()).then_some(target)
+}
+
 /// Link targets in order of first appearance, deduplicated case-insensitively.
 pub fn wikilinks(body: &str) -> Vec<String> {
     let text = strip_code(body);
     let mut out: Vec<String> = Vec::new();
-    for cap in WIKILINK.captures_iter(&text) {
-        let target = cap[1].trim().to_string();
-        if !target.is_empty() && !out.iter().any(|t| t.eq_ignore_ascii_case(&target)) {
-            out.push(target);
+    // Each "[[" up to the next bracket of either kind, which has to be "]]".
+    let mut rest = text.as_str();
+    while let Some(open) = rest.find("[[") {
+        rest = rest[open..].trim_start_matches('[');
+        let Some(end) = rest.find(['[', ']']) else {
+            break;
+        };
+        if rest[end..].starts_with("]]")
+            && let Some(target) = link_target(&rest[..end])
+            && !out.iter().any(|t| t.eq_ignore_ascii_case(target))
+        {
+            out.push(target.to_string());
         }
+        rest = &rest[end..];
     }
     out
 }
 
-/// Inline `#tags`, normalized and deduplicated.
+/// Inline `#tags`, normalized and deduplicated. A tag is at the start of a line or
+/// after whitespace and starts with a letter, so `# Heading`, `#123` and
+/// `url#anchor` are not tags.
 pub fn hashtags(body: &str) -> Vec<String> {
     let text = strip_code(body);
     let mut out: Vec<String> = Vec::new();
-    for cap in HASHTAG.captures_iter(&text) {
-        let tag = normalize_tag(&cap[1]);
+    for word in text.split_whitespace() {
+        let Some(tag) = word.strip_prefix('#') else {
+            continue;
+        };
+        if !tag.starts_with(char::is_alphabetic) {
+            continue;
+        }
+        let end = tag
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '/' | '-')))
+            .unwrap_or(tag.len());
+        let tag = normalize_tag(&tag[..end]);
         if !tag.is_empty() && !out.contains(&tag) {
             out.push(tag);
         }
@@ -80,6 +107,10 @@ mod tests {
         let body =
             "See [[Rust lifetimes]] and [[Tauri|the app]], also [[rust lifetimes#closures]].";
         assert_eq!(wikilinks(body), vec!["Rust lifetimes", "Tauri"]);
+        assert_eq!(
+            wikilinks("a[[[x]] [[ ]] [[a]b]] [[open [[y]] [[z"),
+            vec!["x", "y"]
+        );
     }
 
     #[test]
@@ -87,6 +118,10 @@ mod tests {
         let body = "# Heading\n#rust and #Async/tokio here\nhttps://x.dev/page#anchor #42\n\
                     `#notatag`\n```c\n#include <stdio.h>\n```\n";
         assert_eq!(hashtags(body), vec!["rust", "async/tokio"]);
+        assert_eq!(
+            hashtags("(#no) #yes, #বাংলা! `#a` #b `"),
+            vec!["yes", "বাংলা", "b"]
+        );
     }
 
     #[test]

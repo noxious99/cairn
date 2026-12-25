@@ -2,13 +2,16 @@
 //! session token and only ever touches that user's notes. Other paths serve the web UI.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use axum::extract::{Path, Query as UrlQuery, State};
+use axum::extract::{DefaultBodyLimit, Path, Query as UrlQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use cairn_core::changes::{Change, Op};
+use cairn_core::library::{Library, PointView, Stored};
+use cairn_core::points::NewPoint;
+use cairn_core::sync::{Push, PushReply};
 use cairn_core::{Graph, Hit, Order, Query, Stats, TagCount};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -16,12 +19,13 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use crate::api::{
     ChangePassword, Changed, CheckUsername, Credentials, DeleteAccount, GroupOrder, Health,
     ImportResult, LimitParams, NewGroup, NoteDto, NoteInput, PlaceTopic, RenameGroup, RenameTopic,
-    SearchParams, Session, Shelf, ShelfInput, ShelfParams, SnoozeBody, Today, TodayParams, Topics,
-    UpdateNote, User, UsernameStatus,
+    SearchParams, Session, Shelf, ShelfInput, ShelfParams, SnoozeBody, SyncParams, Today,
+    TodayParams, Topics, UpdateNote, User, UsernameStatus,
 };
 use crate::auth::{self, AuthUser, LoginLimiter, SessionCache};
 use crate::db::Db;
 use crate::error::{ApiError, Result};
+use crate::sync::MAX_CHANGES;
 use crate::{shelf, web};
 
 pub struct ServerConfig {
@@ -36,6 +40,8 @@ pub struct AppState {
     pub limiter: Arc<LoginLimiter>,
     pub sessions: Arc<SessionCache>,
     pub shelf: Arc<shelf::Hub>,
+    /// Wakes devices when someone's notes, points or groups change.
+    pub changes: Arc<shelf::Hub>,
 }
 
 impl AppState {
@@ -46,12 +52,16 @@ impl AppState {
             limiter: Arc::new(LoginLimiter::default()),
             sessions: Arc::new(SessionCache::default()),
             shelf: Arc::new(shelf::Hub::default()),
+            changes: Arc::new(shelf::Hub::default()),
         }
     }
 }
 
 /// At most this many notes per import request.
 const MAX_IMPORT: usize = 1000;
+
+/// Changes made offline can add up; notes carry the text they were edited from.
+const MAX_PUSH_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
@@ -91,6 +101,12 @@ pub fn router(state: AppState) -> Router {
         .route("/topics/hashtags/{tag}", post(adopt_hashtag))
         .route("/shelf", get(shelf_items).post(shelve))
         .route("/shelf/{id}", axum::routing::delete(unshelve))
+        .route("/sync", get(sync))
+        .route(
+            "/changes",
+            post(push).layer(DefaultBodyLimit::max(MAX_PUSH_BYTES)),
+        )
+        .route("/points", get(points).post(add_point))
         .route("/import", post(import))
         .route("/export", get(export))
         .fallback(|| async { ApiError::NotFound("no such endpoint".into()) });
@@ -268,6 +284,7 @@ async fn create(
         return Err(ApiError::BadRequest("the note is empty".into()));
     }
     let note = state.db.create(&auth.user.id, input).await?;
+    state.changes.changed(&auth.user.id);
     Ok((StatusCode::CREATED, Json(note)).into_response())
 }
 
@@ -294,12 +311,12 @@ async fn update(
     Path(id): Path<String>,
     Json(body): Json<UpdateNote>,
 ) -> Result<Json<NoteDto>> {
-    Ok(Json(
-        state
-            .db
-            .update(&auth.user.id, &id, body.patch, body.version)
-            .await?,
-    ))
+    let note = state
+        .db
+        .update(&auth.user.id, &id, body.patch, body.version)
+        .await?;
+    state.changes.changed(&auth.user.id);
+    Ok(Json(note))
 }
 
 async fn trash(
@@ -308,6 +325,7 @@ async fn trash(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     state.db.trash(&auth.user.id, &id).await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -316,7 +334,9 @@ async fn restore(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<NoteDto>> {
-    Ok(Json(state.db.restore(&auth.user.id, &id).await?))
+    let note = state.db.restore(&auth.user.id, &id).await?;
+    state.changes.changed(&auth.user.id);
+    Ok(Json(note))
 }
 
 async fn trashed(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Vec<Hit>>> {
@@ -330,6 +350,7 @@ async fn purge(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     state.db.purge(&auth.user.id, &id).await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -339,6 +360,7 @@ async fn empty_trash(
     auth: AuthUser,
 ) -> Result<Json<serde_json::Value>> {
     let deleted = state.db.empty_trash(&auth.user.id).await?;
+    state.changes.changed(&auth.user.id);
     Ok(Json(serde_json::json!({ "deleted": deleted })))
 }
 
@@ -348,6 +370,7 @@ async fn record_open(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     state.db.record_open(&auth.user.id, &id).await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -358,7 +381,9 @@ async fn snooze(
     body: Option<Json<SnoozeBody>>,
 ) -> Result<Json<NoteDto>> {
     let days = body.and_then(|Json(b)| b.days);
-    Ok(Json(state.db.snooze(&auth.user.id, &id, days).await?))
+    let note = state.db.snooze(&auth.user.id, &id, days).await?;
+    state.changes.changed(&auth.user.id);
+    Ok(Json(note))
 }
 
 async fn review(
@@ -400,6 +425,7 @@ async fn create_group(
     Json(body): Json<NewGroup>,
 ) -> Result<StatusCode> {
     state.db.create_group(&auth.user.id, &body.name).await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::CREATED)
 }
 
@@ -413,6 +439,7 @@ async fn rename_group(
         .db
         .rename_group(&auth.user.id, &name, &body.name)
         .await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -422,6 +449,7 @@ async fn delete_group(
     Path(name): Path<String>,
 ) -> Result<StatusCode> {
     state.db.delete_group(&auth.user.id, &name).await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -431,6 +459,7 @@ async fn order_groups(
     Json(body): Json<GroupOrder>,
 ) -> Result<StatusCode> {
     state.db.order_groups(&auth.user.id, &body.groups).await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -444,6 +473,7 @@ async fn place_topic(
         .db
         .place_topic(&auth.user.id, &tag, body.group.as_deref())
         .await?;
+    state.changes.changed(&auth.user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -453,9 +483,9 @@ async fn rename_topic(
     Path(tag): Path<String>,
     Json(body): Json<RenameTopic>,
 ) -> Result<Json<Changed>> {
-    Ok(Json(
-        state.db.rename_topic(&auth.user.id, &tag, &body.to).await?,
-    ))
+    let changed = state.db.rename_topic(&auth.user.id, &tag, &body.to).await?;
+    state.changes.changed(&auth.user.id);
+    Ok(Json(changed))
 }
 
 async fn delete_topic(
@@ -463,7 +493,9 @@ async fn delete_topic(
     auth: AuthUser,
     Path(tag): Path<String>,
 ) -> Result<Json<Changed>> {
-    Ok(Json(state.db.delete_topic(&auth.user.id, &tag).await?))
+    let changed = state.db.delete_topic(&auth.user.id, &tag).await?;
+    state.changes.changed(&auth.user.id);
+    Ok(Json(changed))
 }
 
 /// Make a `#hashtag` written in notes' text into a topic on those notes.
@@ -472,7 +504,9 @@ async fn adopt_hashtag(
     auth: AuthUser,
     Path(tag): Path<String>,
 ) -> Result<Json<Changed>> {
-    Ok(Json(state.db.adopt_hashtag(&auth.user.id, &tag).await?))
+    let changed = state.db.adopt_hashtag(&auth.user.id, &tag).await?;
+    state.changes.changed(&auth.user.id);
+    Ok(Json(changed))
 }
 
 // --------------------------------------------------------------------- shelf
@@ -484,21 +518,13 @@ async fn shelf_items(
     auth: AuthUser,
     UrlQuery(params): UrlQuery<ShelfParams>,
 ) -> Result<Response> {
-    let mut rx = state.shelf.subscribe(&auth.user.id);
-    let current = *rx.borrow_and_update();
-    if params.rev == Some(current) {
-        let wait = Duration::from_secs(params.wait.unwrap_or(0)).min(shelf::MAX_WAIT);
-        let changed = tokio::select! {
-            r = tokio::time::timeout(wait, rx.changed()) => r.is_ok(),
-            () = state.shelf.closed() => false,
-        };
-        if !changed {
-            return Ok(StatusCode::NO_CONTENT.into_response());
-        }
-    }
-    // Read the counter before the items: a change in between makes the next
-    // request answer at once rather than being missed.
-    let rev = *rx.borrow_and_update();
+    let Some(rev) = state
+        .shelf
+        .wait(&auth.user.id, params.rev, params.wait)
+        .await
+    else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
     let items = state.db.shelf(&auth.user.id, &auth.token_hash).await?;
     Ok(Json(Shelf { rev, items }).into_response())
 }
@@ -508,7 +534,7 @@ async fn shelve(
     auth: AuthUser,
     Json(input): Json<ShelfInput>,
 ) -> Result<Response> {
-    let input = clean_shelf_input(input)?;
+    let input = shelf::clean_input(input)?;
     let item = state
         .db
         .shelve(
@@ -534,32 +560,82 @@ async fn unshelve(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Trim, move a lone link out of the text, and refuse anything that isn't an
-/// http(s) link or is too big.
-fn clean_shelf_input(input: ShelfInput) -> Result<ShelfInput> {
-    let tidy = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let mut url = tidy(input.url);
-    let mut text = tidy(input.text);
-    let title = tidy(input.title).map(|t| t.chars().take(300).collect());
-    if url.is_none() && text.as_deref().is_some_and(shelf::is_web_link) {
-        url = text.take();
+// ---------------------------------------------------------------------- sync
+
+/// What changed after `since` (or everything). With `rev` (from the last answer)
+/// and `wait`, holds the request until something does (else 204 No Content).
+async fn sync(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    UrlQuery(params): UrlQuery<SyncParams>,
+) -> Result<Response> {
+    let Some(rev) = state
+        .changes
+        .wait(&auth.user.id, params.rev, params.wait)
+        .await
+    else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let mut delta = state.db.changes_since(&auth.user.id, params.since).await?;
+    delta.rev = rev;
+    Ok(Json(delta).into_response())
+}
+
+/// Changes made on a device. Sending the same ones again is harmless.
+async fn push(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<Push>,
+) -> Result<Json<PushReply>> {
+    if body.changes.len() > MAX_CHANGES {
+        return Err(ApiError::BadRequest(format!(
+            "send at most {MAX_CHANGES} changes per request"
+        )));
     }
-    if let Some(u) = &url
-        && (!shelf::is_web_link(u) || u.len() > 4096)
-    {
-        return Err(ApiError::BadRequest(
-            "only http and https links can go on the Shelf".into(),
-        ));
+    let results = state
+        .db
+        .apply_changes(
+            &auth.user.id,
+            &body.changes,
+            &auth.token_hash,
+            auth.device.as_deref(),
+        )
+        .await?;
+    let is_shelf = |c: &Change| matches!(c.op, Op::ShelfAdd { .. });
+    if body.changes.iter().any(is_shelf) {
+        state.shelf.changed(&auth.user.id);
     }
-    if text.as_ref().is_some_and(|t| t.len() > shelf::MAX_TEXT) {
-        return Err(ApiError::BadRequest(
-            "that's too long for the Shelf; save it as a note instead".into(),
-        ));
+    if !body.changes.iter().all(is_shelf) {
+        state.changes.changed(&auth.user.id);
     }
-    if url.is_none() && text.is_none() {
-        return Err(ApiError::BadRequest("nothing to put on the Shelf".into()));
-    }
-    Ok(ShelfInput { url, title, text })
+    let delta = match body.since {
+        Some(since) => Some(state.db.changes_since(&auth.user.id, Some(since)).await?),
+        None => None,
+    };
+    Ok(Json(PushReply { results, delta }))
+}
+
+/// Study points, newest first.
+async fn points(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Vec<PointView>>> {
+    let library = Library::load(Stored {
+        points: state.db.points(&auth.user.id).await?,
+        ..Stored::default()
+    });
+    Ok(Json(library.points()))
+}
+
+/// Save a study point; see [`crate::db::Db::add_point`].
+async fn add_point(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(new): Json<NewPoint>,
+) -> Result<(StatusCode, Json<PointView>)> {
+    let point = state
+        .db
+        .add_point(&auth.user.id, new, &auth.token_hash, auth.device.as_deref())
+        .await?;
+    state.changes.changed(&auth.user.id);
+    Ok((StatusCode::CREATED, Json(point)))
 }
 
 async fn import(
@@ -572,40 +648,11 @@ async fn import(
             "send at most {MAX_IMPORT} notes per request"
         )));
     }
-    Ok(Json(state.db.import(&auth.user.id, notes).await?))
+    let result = state.db.import(&auth.user.id, notes).await?;
+    state.changes.changed(&auth.user.id);
+    Ok(Json(result))
 }
 
 async fn export(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Vec<NoteDto>>> {
     Ok(Json(state.db.export(&auth.user.id).await?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn input(url: Option<&str>, text: Option<&str>) -> ShelfInput {
-        ShelfInput {
-            url: url.map(Into::into),
-            title: None,
-            text: text.map(Into::into),
-        }
-    }
-
-    #[test]
-    fn shelf_input_is_tidied_and_checked() {
-        let lone = clean_shelf_input(input(None, Some("  https://docs.rs/tokio \n"))).unwrap();
-        assert_eq!(lone.url.as_deref(), Some("https://docs.rs/tokio"));
-        assert_eq!(lone.text, None);
-
-        let text = clean_shelf_input(input(Some(""), Some("call Sam at 5"))).unwrap();
-        assert_eq!(
-            (text.url, text.text.as_deref()),
-            (None, Some("call Sam at 5"))
-        );
-
-        assert!(clean_shelf_input(input(Some("javascript:alert(1)"), None)).is_err());
-        assert!(clean_shelf_input(input(None, Some("   "))).is_err());
-        let huge = "x".repeat(shelf::MAX_TEXT + 1);
-        assert!(clean_shelf_input(input(None, Some(&huge))).is_err());
-    }
 }

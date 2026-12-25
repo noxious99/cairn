@@ -20,6 +20,8 @@ pub enum ApiError {
     Forbidden(String),
     #[error("{0}")]
     Internal(String),
+    #[error("database: {0}")]
+    Database(sqlx::Error),
 }
 
 pub type Result<T> = std::result::Result<T, ApiError>;
@@ -37,7 +39,7 @@ impl From<cairn_core::Error> for ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        ApiError::Internal(format!("database: {e}"))
+        ApiError::Database(e)
     }
 }
 
@@ -56,14 +58,16 @@ impl IntoResponse for ApiError {
             ApiError::Unauthorized | ApiError::BadLogin => StatusCode::UNAUTHORIZED,
             ApiError::TooManyAttempts => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
-            ApiError::Internal(msg) => {
-                tracing::error!("{msg}");
+            ApiError::Internal(_) | ApiError::Database(_) => {
+                tracing::error!("{self}");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
         let message = match &self {
             // Don't leak internals to clients.
-            ApiError::Internal(_) => "something went wrong on the server".to_string(),
+            ApiError::Internal(_) | ApiError::Database(_) => {
+                "something went wrong on the server".to_string()
+            }
             other => other.to_string(),
         };
         (status, Json(serde_json::json!({ "error": message }))).into_response()

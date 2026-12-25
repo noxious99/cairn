@@ -220,7 +220,8 @@ async fn run(db: &Db, alice: &str, bob: &str) -> Result<(), ApiError> {
     db.create_group(alice, "Side projects").await?;
     assert!(db.create_group(alice, "side  PROJECTS").await.is_err());
     db.place_topic(alice, "rust", Some("Languages")).await?;
-    db.place_topic(alice, "cairn", Some("Side projects")).await?;
+    db.place_topic(alice, "cairn", Some("Side projects"))
+        .await?;
     let topics = db.topics(alice).await?;
     let names: Vec<&str> = topics.groups.iter().map(|g| g.name.as_str()).collect();
     assert_eq!(names, ["Languages", "Side projects"]);
@@ -228,7 +229,12 @@ async fn run(db: &Db, alice: &str, bob: &str) -> Result<(), ApiError> {
     assert!(topics.hashtags.iter().any(|h| h.tag == "idea"));
     assert!(!topics.ungrouped.iter().any(|u| u.tag == "idea"));
     let in_group = db
-        .search(alice, Query::parse("group:side-projects").unwrap(), Order::Recent, 10)
+        .search(
+            alice,
+            Query::parse("group:side-projects").unwrap(),
+            Order::Recent,
+            10,
+        )
         .await?;
     assert_eq!(in_group.len(), 1);
     assert_eq!(in_group[0].id, parser.id);
@@ -243,7 +249,10 @@ async fn run(db: &Db, alice: &str, bob: &str) -> Result<(), ApiError> {
     let idea = topics.ungrouped.iter().find(|u| u.tag == "idea").unwrap();
     assert_eq!(idea.suggest.as_deref(), Some("Languages"));
     db.delete_topic(alice, "idea").await?;
-    assert_eq!(db.get(alice, &parser.id).await?.body, "split the borrow #idea");
+    assert_eq!(
+        db.get(alice, &parser.id).await?.body,
+        "split the borrow #idea"
+    );
     db.rename_group(alice, "Languages", "Code").await?;
     assert_eq!(db.topics(alice).await?.groups[0].name, "Code");
     db.delete_group(alice, "Side projects").await?;

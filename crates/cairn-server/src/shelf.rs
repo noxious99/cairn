@@ -7,13 +7,17 @@
 //! `GET /api/shelf?rev=<n>&wait=<s>` answers at once if the shelf changed since
 //! `rev`, else holds the request until it does or `wait` runs out. Waiting touches
 //! only memory, so an idle database can go to sleep. The server is one process,
-//! so this in-memory hub sees every change.
+//! so this in-memory hub sees every change. A second hub does the same for notes
+//! and points (`GET /api/sync`).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::sync::watch;
+
+use crate::api::ShelfInput;
+use crate::error::{ApiError, Result};
 
 /// Items are dropped after this many days.
 pub const KEEP_DAYS: i32 = 7;
@@ -67,6 +71,23 @@ impl Hub {
             .send_modify(|r| *r += 1);
     }
 
+    /// Hold on until the counter differs from `rev`, for at most `wait` seconds.
+    /// The counter to send next time, or `None` if nothing happened.
+    pub async fn wait(&self, user_id: &str, rev: Option<u64>, wait: Option<u64>) -> Option<u64> {
+        let mut rx = self.subscribe(user_id);
+        let current = *rx.borrow_and_update();
+        if rev == Some(current) {
+            let wait = Duration::from_secs(wait.unwrap_or(0)).min(MAX_WAIT);
+            tokio::select! {
+                r = tokio::time::timeout(wait, rx.changed()) => r.ok()?.ok()?,
+                () = self.closed() => return None,
+            }
+        }
+        // Read before the data is: a change in between makes the next request
+        // answer at once rather than being missed.
+        Some(*rx.borrow_and_update())
+    }
+
     /// End every waiting request (the server is shutting down).
     pub fn close(&self) {
         self.closing.send_replace(true);
@@ -89,9 +110,63 @@ pub fn is_web_link(url: &str) -> bool {
     rest.is_some_and(|r| !r.is_empty()) && !url.chars().any(char::is_whitespace)
 }
 
+/// Trim, move a lone link out of the text, and refuse anything that isn't an
+/// http(s) link or is too big.
+pub fn clean_input(input: ShelfInput) -> Result<ShelfInput> {
+    let tidy = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut url = tidy(input.url);
+    let mut text = tidy(input.text);
+    let title = tidy(input.title).map(|t| t.chars().take(300).collect());
+    if url.is_none() && text.as_deref().is_some_and(is_web_link) {
+        url = text.take();
+    }
+    if let Some(u) = &url
+        && (!is_web_link(u) || u.len() > 4096)
+    {
+        return Err(ApiError::BadRequest(
+            "only http and https links can go on the Shelf".into(),
+        ));
+    }
+    if text.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
+        return Err(ApiError::BadRequest(
+            "that's too long for the Shelf; save it as a note instead".into(),
+        ));
+    }
+    if url.is_none() && text.is_none() {
+        return Err(ApiError::BadRequest("nothing to put on the Shelf".into()));
+    }
+    Ok(ShelfInput { url, title, text })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn input(url: Option<&str>, text: Option<&str>) -> ShelfInput {
+        ShelfInput {
+            url: url.map(Into::into),
+            title: None,
+            text: text.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn input_is_tidied_and_checked() {
+        let lone = clean_input(input(None, Some("  https://docs.rs/tokio \n"))).unwrap();
+        assert_eq!(lone.url.as_deref(), Some("https://docs.rs/tokio"));
+        assert_eq!(lone.text, None);
+
+        let text = clean_input(input(Some(""), Some("call Sam at 5"))).unwrap();
+        assert_eq!(
+            (text.url, text.text.as_deref()),
+            (None, Some("call Sam at 5"))
+        );
+
+        assert!(clean_input(input(Some("javascript:alert(1)"), None)).is_err());
+        assert!(clean_input(input(None, Some("   "))).is_err());
+        let huge = "x".repeat(MAX_TEXT + 1);
+        assert!(clean_input(input(None, Some(&huge))).is_err());
+    }
 
     #[tokio::test]
     async fn waiting_devices_wake_on_change() {

@@ -23,7 +23,10 @@ use sqlx::{PgExecutor, PgPool, Postgres, QueryBuilder, Row};
 
 use crate::api::{ImportResult, NoteDto, NoteInput, ShelfInput, ShelfItem, Today, User};
 use crate::error::{ApiError, Result};
-use crate::shelf;
+use crate::{shelf, sync};
+
+/// Held while the tables are set up. Any number, as long as it stays the same.
+const SCHEMA_LOCK: i64 = 0x0063_6169_726e;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -323,8 +326,17 @@ impl Db {
             .acquire_timeout(Duration::from_secs(30))
             .connect_with(options.statement_cache_capacity(0))
             .await?;
-        sqlx::raw_sql(IMMUTABLE_JOIN).execute(&pool).await?;
-        sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+        // One server at a time: Postgres refuses to redefine the same function twice
+        // at once, and two can start together during a deploy. All or nothing, too.
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SCHEMA_LOCK)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::raw_sql(IMMUTABLE_JOIN).execute(&mut *tx).await?;
+        sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
+        sqlx::raw_sql(sync::SCHEMA).execute(&mut *tx).await?;
+        tx.commit().await?;
         let db = Db { pool };
         db.cleanup().await?;
         Ok(db)
@@ -338,6 +350,10 @@ impl Db {
             .await?;
         sqlx::query("DELETE FROM shelf WHERE created < now() - make_interval(days => $1)")
             .bind(shelf::KEEP_DAYS)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM applied_changes WHERE at < now() - make_interval(days => $1)")
+            .bind(sync::REMEMBER_DAYS)
             .execute(&self.pool)
             .await?;
         sqlx::query("DELETE FROM notes WHERE deleted_at < now() - interval '30 days'")
@@ -558,14 +574,32 @@ impl Db {
     }
 
     pub async fn create(&self, user_id: &str, input: NoteInput) -> Result<NoteDto> {
+        let given = input.id.clone();
         let note = input.into_note();
-        save(&self.pool, user_id, &note, 1).await?;
+        let mut tx = self.begin_for(user_id).await?;
+        // Sent before, and only the answer got lost: it's saved already.
+        if given.as_deref() == Some(note.meta.id.as_str()) {
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {NOTE_COLUMNS} FROM notes n WHERE n.user_id = $1 AND n.id = $2"
+            )))
+            .bind(user_id)
+            .bind(&note.meta.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(row) = row {
+                drop(tx);
+                let (note, version) = note_from_row(&row);
+                return self.dto(user_id, note, version).await;
+            }
+        }
+        save(&mut *tx, user_id, &note, 1).await?;
+        tx.commit().await?;
         self.dto(user_id, note, 1).await
     }
 
     /// Store many notes at once; ones whose `imported` key is already there are skipped.
     pub async fn import(&self, user_id: &str, inputs: Vec<NoteInput>) -> Result<ImportResult> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_for(user_id).await?;
         let (mut imported, mut skipped) = (0, 0);
         for input in inputs {
             if input.is_empty() {
@@ -600,7 +634,7 @@ impl Db {
         expected_version: Option<i32>,
         edit: impl FnOnce(&mut Note) + Send,
     ) -> Result<NoteDto> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_for(user_id).await?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {NOTE_COLUMNS} FROM notes n
              WHERE n.user_id = $1 AND n.id = $2 AND n.deleted_at IS NULL FOR UPDATE"
@@ -653,13 +687,15 @@ impl Db {
 
     /// Move to the trash.
     pub async fn trash(&self, user_id: &str, id: &str) -> Result<()> {
+        let mut tx = self.begin_for(user_id).await?;
         let done = sqlx::query(
             "UPDATE notes SET deleted_at = now() WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
         .bind(user_id)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         if done.rows_affected() == 0 {
             return Err(ApiError::NotFound(id.to_string()));
         }
@@ -668,13 +704,15 @@ impl Db {
 
     /// Take a note back out of the trash.
     pub async fn restore(&self, user_id: &str, id: &str) -> Result<NoteDto> {
+        let mut tx = self.begin_for(user_id).await?;
         let done = sqlx::query(
             "UPDATE notes SET deleted_at = NULL WHERE user_id = $1 AND id = $2 AND deleted_at IS NOT NULL",
         )
         .bind(user_id)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         if done.rows_affected() == 0 {
             return Err(ApiError::NotFound(id.to_string()));
         }
@@ -697,13 +735,15 @@ impl Db {
 
     /// Delete a note in the trash for good.
     pub async fn purge(&self, user_id: &str, id: &str) -> Result<()> {
+        let mut tx = self.begin_for(user_id).await?;
         let done = sqlx::query(
             "DELETE FROM notes WHERE user_id = $1 AND id = $2 AND deleted_at IS NOT NULL",
         )
         .bind(user_id)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         if done.rows_affected() == 0 {
             return Err(ApiError::NotFound(id.to_string()));
         }
@@ -712,19 +752,23 @@ impl Db {
 
     /// Delete everything in the trash for good. Returns how many notes went.
     pub async fn empty_trash(&self, user_id: &str) -> Result<u64> {
+        let mut tx = self.begin_for(user_id).await?;
         let done = sqlx::query("DELETE FROM notes WHERE user_id = $1 AND deleted_at IS NOT NULL")
             .bind(user_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(done.rows_affected())
     }
 
     pub async fn record_open(&self, user_id: &str, id: &str) -> Result<()> {
+        let mut tx = self.begin_for(user_id).await?;
         sqlx::query("UPDATE notes SET opens = opens + 1 WHERE user_id = $1 AND id = $2")
             .bind(user_id)
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -918,7 +962,16 @@ impl Db {
         .bind(due_cutoff(today))
         .fetch_one(&self.pool)
         .await?;
+        let study: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM points
+             WHERE user_id = $1 AND status = 'open' AND (due IS NULL OR due <= $2)",
+        )
+        .bind(user_id)
+        .bind(today)
+        .fetch_one(&self.pool)
+        .await?;
         Ok(Stats {
+            study: study as u64,
             notes: r.get::<i64, _>(0) as u64,
             inbox: r.get::<i64, _>(1) as u64,
             due: r.get::<i64, _>(2) as u64,
@@ -937,29 +990,10 @@ impl Db {
         device: Option<&str>,
     ) -> Result<ShelfItem> {
         let id = ulid::Ulid::generate().to_string();
-        let row = sqlx::query(
-            "INSERT INTO shelf (id, user_id, url, title, body, from_session, from_device)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             RETURNING id, url, title, body, from_device, true AS mine, created",
-        )
-        .bind(&id)
-        .bind(user_id)
-        .bind(input.url)
-        .bind(input.title)
-        .bind(input.text.unwrap_or_default())
-        .bind(session)
-        .bind(device)
-        .fetch_one(&self.pool)
-        .await?;
-        sqlx::query(
-            "DELETE FROM shelf WHERE user_id = $1 AND id NOT IN (
-                 SELECT id FROM shelf WHERE user_id = $1 ORDER BY created DESC LIMIT $2)",
-        )
-        .bind(user_id)
-        .bind(shelf::MAX_ITEMS)
-        .execute(&self.pool)
-        .await?;
-        Ok(shelf_item_from_row(&row))
+        let mut tx = self.begin_for(user_id).await?;
+        let item = shelve(&mut tx, user_id, &id, input, session, device).await?;
+        tx.commit().await?;
+        Ok(item)
     }
 
     /// The user's Shelf, newest first. `session` marks the items added from it.
@@ -1013,6 +1047,42 @@ impl Db {
             })
             .collect())
     }
+}
+
+/// Put an item on the Shelf under the given id. One already there stays as it is.
+pub(crate) async fn shelve(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    user_id: &str,
+    id: &str,
+    input: ShelfInput,
+    session: &str,
+    device: Option<&str>,
+) -> Result<ShelfItem> {
+    let row = sqlx::query(
+        "INSERT INTO shelf (id, user_id, url, title, body, from_session, from_device)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO UPDATE SET id = shelf.id WHERE shelf.user_id = EXCLUDED.user_id
+         RETURNING id, url, title, body, from_device, true AS mine, created",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(input.url)
+    .bind(input.title)
+    .bind(input.text.unwrap_or_default())
+    .bind(session)
+    .bind(device)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| ApiError::Conflict("that id is taken".into()))?;
+    sqlx::query(
+        "DELETE FROM shelf WHERE user_id = $1 AND id NOT IN (
+             SELECT id FROM shelf WHERE user_id = $1 ORDER BY created DESC LIMIT $2)",
+    )
+    .bind(user_id)
+    .bind(shelf::MAX_ITEMS)
+    .execute(&mut **tx)
+    .await?;
+    Ok(shelf_item_from_row(&row))
 }
 
 fn shelf_item_from_row(r: &PgRow) -> ShelfItem {
